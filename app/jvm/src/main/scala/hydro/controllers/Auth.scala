@@ -3,6 +3,7 @@ package hydro.controllers
 import app.models.access.JvmEntityAccess
 import app.models.user.Users
 import com.google.inject.Inject
+import hydro.common.time.Clock
 import hydro.controllers.Auth.Forms
 import hydro.controllers.helpers.AuthenticatedAction
 import play.api.data.Forms._
@@ -16,6 +17,7 @@ import play.api.libs.mailer._
 final class Auth @Inject() (implicit
     override val messagesApi: MessagesApi,
     components: ControllerComponents,
+    clock: Clock,
     entityAccess: JvmEntityAccess,
     playConfiguration: play.api.Configuration,
     env: play.api.Environment,
@@ -34,7 +36,7 @@ final class Auth @Inject() (implicit
         maybeSendLoginFailedEmail(formWithErrors("loginName").value, formWithErrors("password").value)
         BadRequest(views.html.login(formWithErrors, returnTo))
       },
-      user => Redirect(returnTo).withSession("username" -> user._1),
+      user => Redirect(returnTo).withSession(AuthenticatedAction.createSession(user._1)),
     )
   }
 
@@ -45,7 +47,10 @@ final class Auth @Inject() (implicit
   }
 
   def amILoggedIn = Action { implicit request =>
-    Ok(AuthenticatedAction.getAuthenticatedUser(request).isDefined.toString)
+    AuthenticatedAction.getAuthenticatedUser(request) match {
+      case Some(_) => AuthenticatedAction.maybeRefreshSession(Ok("true"), request)
+      case None    => Ok("false")
+    }
   }
 
   private def maybeSendLoginFailedEmail(loginName: Option[String], password: Option[String]): Unit = {
