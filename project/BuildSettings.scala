@@ -93,8 +93,8 @@ object BuildSettings {
 
   def npmDependencies(projectRootDirectory: File): Seq[(String, String)] = Seq(
     // For assets only
-    "jquery" -> "1.11.1",
-    "bootstrap" -> "3.3.6",
+    "jquery" -> "3.7.1",
+    "bootstrap" -> "3.4.1",
     "metismenu" -> "1.1.3",
     "font-awesome" -> "4.6.3",
     "startbootstrap-sb-admin-2" -> "1.0.7",

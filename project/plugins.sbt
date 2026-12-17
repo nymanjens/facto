@@ -4,6 +4,9 @@ resolvers += "Typesafe Releases" at "https://repo.typesafe.com/typesafe/releases
 // Tell the compiler to ignore version mismatches in scala-xml
 ThisBuild / libraryDependencySchemes += "org.scala-lang.modules" %% "scala-xml" % VersionScheme.Always
 
+// Exclude unused npm WebJar (pulled in by sbt-js-engine) to avoid bundled json-schema 0.2.3 (CVE-2021-3918)
+excludeDependencies += ExclusionRule("org.webjars", "npm")
+
 // The Play plugin
 addSbtPlugin("com.typesafe.play" % "sbt-plugin" % "2.8.20") // Must be the same as BuildSettings.versions.play
 // addSbtPlugin("com.vmunier" % "sbt-play-scalajs" % "0.3.1")
