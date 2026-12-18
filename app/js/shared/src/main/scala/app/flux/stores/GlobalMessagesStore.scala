@@ -20,11 +20,10 @@ import hydro.models.access.EntityAccess
 import org.scalajs.dom
 
 import scala.collection.immutable.Seq
-import scala.async.Async.async
-import scala.async.Async.await
 import scala.concurrent.duration._
 import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 import scala.scalajs.js
+import scala.util.control.NonFatal
 
 final class GlobalMessagesStore(implicit
     i18n: I18n,
@@ -164,11 +163,18 @@ final class GlobalMessagesStore(implicit
     dom.window.setInterval(() => checkLoggedInState(), timeout = 60 * 1000.0)
   }
 
-  private def checkLoggedInState(): Unit = async {
-    val ajaxResponse = await(dom.ext.Ajax.get(url = "/loggedin/"))
-    if (ajaxResponse.responseText == "false") {
-      setState(Message(string = i18n("app.no-longer-logged-in"), messageType = Message.Type.Failure))
-    }
+  private def checkLoggedInState(): Unit = {
+    dom.ext.Ajax
+      .get(url = "/loggedin/", timeout = 15000)
+      .map { ajaxResponse =>
+        if (ajaxResponse.responseText == "false") {
+          setState(Message(string = i18n("app.no-longer-logged-in"), messageType = Message.Type.Failure))
+        }
+      }
+      .recover { case NonFatal(e) =>
+        dom.console.log(s"  Failed to check logged-in state: $e")
+        e.printStackTrace()
+      }
   }
 }
 

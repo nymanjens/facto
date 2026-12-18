@@ -25,7 +25,7 @@ sealed trait EntityModification {
 
   /** Heuristic for a stable unique identifier for this modification */
   def pseudoUniqueIdentifier: Long = {
-    (entityId.hashCode().toLong << 32) + this.hashCode()
+    (entityId.hashCode().toLong << 32) | (this.hashCode().toLong & 0xffffffffL)
   }
 
   final def maybeEntity[E <: Entity: EntityType]: Option[E] = {

@@ -34,6 +34,21 @@ trait RemoteDatabaseProxy {
 
   def registerPendingModificationsListener(listener: PendingModificationsListener): Unit
 
+  /**
+   * Registers a callback invoked when modifications are acknowledged as persisted by the server HTTP API.
+   * The boolean argument indicates whether listeners should be notified (false when the caller's own
+   * `queryReflectsModificationsFuture` will immediately notify listeners).
+   */
+  def registerPendingModificationsAcknowledgedListener(
+      listener: (Seq[EntityModification], Boolean) => Future[Unit]
+  ): Unit
+
+  /**
+   * Sends any pending modifications stored in the local database to the server via the serialized
+   * persistence pipeline, clearing them upon HTTP acknowledgement.
+   */
+  def retryPendingModifications(): Future[Unit]
+
   case class PersistEntityModificationsResponse(
       queryReflectsModificationsFuture: Future[Unit],
       completelyDoneFuture: Future[Unit],

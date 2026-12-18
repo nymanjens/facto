@@ -1,25 +1,20 @@
 package hydro.flux.react.uielements.input
 
+import hydro.common.BrowserUtils
 import hydro.common.JsLoggingUtils.LogExceptionsCallback
 import hydro.common.JsLoggingUtils.logExceptions
 import hydro.flux.react.HydroReactComponent
 import hydro.flux.react.ReactVdomUtils.^^
-import hydro.flux.react.uielements.Bootstrap.Variant
-import hydro.flux.react.uielements.Bootstrap.Size
-import hydro.flux.react.uielements.Bootstrap
 import japgolly.scalajs.react.Ref.ToScalaComponent
 import japgolly.scalajs.react._
 import japgolly.scalajs.react.component.Scala.MountedImpure
 import japgolly.scalajs.react.internal.Box
 import japgolly.scalajs.react.vdom.html_<^._
-import hydro.flux.react.uielements.Bootstrap.Variant
-import hydro.flux.react.uielements.Bootstrap.Size
-import hydro.flux.react.uielements.Bootstrap
-import japgolly.scalajs.react.vdom.html_<^.^
 import org.scalajs.dom.console
 import org.scalajs.dom.html
 
 import scala.collection.immutable.Seq
+import scala.scalajs.js
 
 object TextInput extends HydroReactComponent {
 
@@ -96,14 +91,25 @@ object TextInput extends HydroReactComponent {
     }
   }
 
-  protected class Backend($ : BackendScope[Props, State]) extends BackendBase($) {
+  protected class Backend($ : BackendScope[Props, State]) extends BackendBase($) with WillReceiveProps {
     val theInput = Ref[html.Input]
+
+    override def willReceiveProps(currentProps: Props, nextProps: Props, state: State): Callback = {
+      if (currentProps.defaultValue != nextProps.defaultValue) {
+        $.modState(_.withValue(nextProps.defaultValue))
+      } else {
+        Callback.empty
+      }
+    }
 
     override def render(props: Props, state: State) = logExceptions {
       <.input(
         ^.tpe := "text",
         ^.name := props.name,
         ^^.classes(props.classes),
+        ^^.ifThen(BrowserUtils.isMobileOrTablet) {
+          ^.style := js.Dictionary("fontSize" -> "16px")
+        },
         ^.value := state.value,
         ^.placeholder := props.placeholder,
         ^.onChange ==> { (e: ReactEventFromInput) =>

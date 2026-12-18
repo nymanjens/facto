@@ -10,12 +10,14 @@ import hydro.flux.stores.LocalDatabaseHasBeenLoadedStore
 import hydro.flux.stores.PageLoadingStateStore
 import hydro.flux.stores.UserStore
 import hydro.flux.stores.DatabaseExplorerStoreFactory
+import hydro.models.access.HydroPushSocketClientFactory
 import hydro.models.access.JsEntityAccess
 
 final class Module(implicit
     i18n: I18n,
     user: User,
     entityAccess: JsEntityAccess,
+    hydroPushSocketClientFactory: HydroPushSocketClientFactory,
     globalMessagesStore: GlobalMessagesStore,
     pageLoadingStateStore: PageLoadingStateStore,
     pendingModificationsStore: PendingModificationsStore,

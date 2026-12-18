@@ -58,9 +58,11 @@ object Dispatcher {
       val future = Future.sequence {
         logExceptions {
           isDispatching = true
-          val seqOfFutures = for (callback <- callbacks) yield callback(action)
-          isDispatching = false
-          seqOfFutures
+          try {
+            for (callback <- callbacks) yield callback(action)
+          } finally {
+            isDispatching = false
+          }
         }
       }
       future.map(_ => (): Unit)

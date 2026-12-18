@@ -81,18 +81,20 @@ object InMemoryEntityDatabase {
         case EntityModification.Update(entity) =>
           def updateInner[E2 <: E with UpdatableEntity] = {
             var previousValue: E2 = null.asInstanceOf[E2]
+            var mergedValue: E2 = null.asInstanceOf[E2]
             val castEntity = entity.asInstanceOf[E2]
             idToEntityMap.computeIfPresent(
               entity.id,
               { (id, existingEntity) =>
                 previousValue = existingEntity.asInstanceOf[E2]
-                UpdatableEntity.merge(previousValue, castEntity)
+                mergedValue = UpdatableEntity.merge(previousValue, castEntity)
+                mergedValue
               },
             )
             if (previousValue != null) {
               for (set <- sortingToEntities.values) {
                 set.remove(previousValue)
-                set.add(castEntity)
+                set.add(mergedValue)
               }
             }
           }

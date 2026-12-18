@@ -3,7 +3,6 @@ package hydro.models.access.webworker
 import hydro.common.Annotations.visibleForTesting
 
 import scala.scalajs.js.JSConverters._
-import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 import scala.async.Async.async
 import scala.async.Async.await
 import hydro.jsfacades.LokiJs
@@ -17,6 +16,7 @@ import org.scalajs.dom.console
 import scala.collection.immutable.Seq
 import scala.collection.mutable
 import scala.concurrent.Future
+import scala.concurrent.Promise
 import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 import scala.scalajs.js
 
@@ -24,6 +24,9 @@ private[webworker] final class LocalDatabaseWebWorkerApiImpl extends LocalDataba
   private val nameToLokiDbs: mutable.Map[String, Future[LokiJs.Database]] = mutable.Map()
   private var currentLokiDb: LokiJs.Database = _
   private val collectionsToBroadcast: mutable.Set[String] = mutable.Set()
+  private val saveCoalescer = new LocalDatabaseWebWorkerApiImpl.SaveCoalescer(() =>
+    currentLokiDb.saveDatabase()
+  )
 
   override def createIfNecessary(
       dbName: String,
@@ -135,15 +138,15 @@ private[webworker] final class LocalDatabaseWebWorkerApiImpl extends LocalDataba
             }
 
           case AddCollection(collectionName, uniqueIndices, indices, broadcastWriteOperations) =>
+            if (broadcastWriteOperations) {
+              collectionsToBroadcast.add(collectionName)
+            }
             if (currentLokiDb.getCollection(collectionName).isEmpty) {
               currentLokiDb.addCollection(
                 collectionName,
                 uniqueIndices = uniqueIndices,
                 indices = indices,
               )
-              if (broadcastWriteOperations) {
-                collectionsToBroadcast.add(collectionName)
-              }
               true
             } else {
               false
@@ -159,7 +162,7 @@ private[webworker] final class LocalDatabaseWebWorkerApiImpl extends LocalDataba
   }
 
   override def saveDatabase(): Future[Unit] = {
-    currentLokiDb.saveDatabase()
+    saveCoalescer.save()
   }
 
   override private[webworker] def getWriteOperationsToBroadcast(operations: Seq[WriteOperation]) = {
@@ -185,6 +188,49 @@ private[webworker] final class LocalDatabaseWebWorkerApiImpl extends LocalDataba
   }
 }
 object LocalDatabaseWebWorkerApiImpl {
+
+  /**
+   * Coalesces concurrent save requests so at most one save is in flight and at most one follow-up save is
+   * queued. Every caller's returned Future resolves only after a save that began *after* the call completes.
+   */
+  private[webworker] final class SaveCoalescer(performSave: () => Future[Unit]) {
+    private var activeSaveFuture: Option[Future[Unit]] = None
+    private var queuedSavePromise: Option[Promise[Unit]] = None
+
+    def save(): Future[Unit] = {
+      activeSaveFuture match {
+        case None =>
+          val promise = Promise[Unit]()
+          val future = promise.future
+          activeSaveFuture = Some(future)
+          runSave(promise)
+          future
+
+        case Some(_) =>
+          queuedSavePromise match {
+            case Some(existingQueued) => existingQueued.future
+            case None =>
+              val nextPromise = Promise[Unit]()
+              queuedSavePromise = Some(nextPromise)
+              nextPromise.future
+          }
+      }
+    }
+
+    private def runSave(promise: Promise[Unit]): Unit = {
+      performSave().onComplete { result =>
+        queuedSavePromise match {
+          case Some(nextPromise) =>
+            queuedSavePromise = None
+            activeSaveFuture = Some(nextPromise.future)
+            runSave(nextPromise)
+          case None =>
+            activeSaveFuture = None
+        }
+        promise.complete(result)
+      }
+    }
+  }
 
   @visibleForTesting
   private[webworker] def areEquivalentEntities(

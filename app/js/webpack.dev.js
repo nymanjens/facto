@@ -7,5 +7,8 @@ module.exports = Object.assign(
     node: {
       fs: "empty",
     },
+    resolve: Object.assign({}, scalajsConfig.resolve, {
+      symlinks: false,
+    }),
   }
 );

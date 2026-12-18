@@ -163,17 +163,21 @@ object StandardConverters {
 
   implicit object LocalDateTimeConverter extends Converter[LocalDateTime] {
 
-    private val secondsInDay = 60 * 60 * 24
+    private val secondsInDay: Long = 60L * 60L * 24L
 
     override def toJs(dateTime: LocalDateTime) = {
-      val epochDay = dateTime.toLocalDate.toEpochDay.toInt
-      val secondOfDay = dateTime.toLocalTime.toSecondOfDay
-      epochDay * secondsInDay + secondOfDay
+      val epochDay = dateTime.toLocalDate.toEpochDay
+      val secondOfDay = dateTime.toLocalTime.toSecondOfDay.toLong
+      val combinedLong = epochDay * secondsInDay + secondOfDay
+      Scala2Js.toJs(combinedLong)(LongConverter)
     }
     override def toScala(value: js.Any) = {
-      val combinedInt = value.asInstanceOf[Int]
-      val epochDay = combinedInt / secondsInDay
-      val secondOfDay = combinedInt % secondsInDay
+      val combinedLong = Scala2Js.toScala[Long](value)(LongConverter)
+      val rawDiv = combinedLong / secondsInDay
+      val rawMod = combinedLong % secondsInDay
+      val (epochDay, secondOfDay) =
+        if (rawMod < 0) (rawDiv - 1, rawMod + secondsInDay)
+        else (rawDiv, rawMod)
       LocalDateTime.of(LocalDate.ofEpochDay(epochDay), LocalTime.ofSecondOfDay(secondOfDay))
     }
   }

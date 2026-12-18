@@ -13,6 +13,7 @@ import hydro.common.ValidatingYamlParser.ParseResult.ValidationError
 import hydro.common.time.LocalDateTime
 import hydro.common.time.DateStringConversions
 import org.yaml.snakeyaml.Yaml
+import org.yaml.snakeyaml.constructor.SafeConstructor
 
 import scala.collection.immutable.Seq
 import scala.collection.JavaConverters._
@@ -22,7 +23,7 @@ import scala.reflect.ClassTag
 object ValidatingYamlParser {
 
   def parse[V](fileContent: String, parsableValue: ParsableValue[V]): V = {
-    val result = parsableValue.parse(new Yaml().load(fileContent))
+    val result = parsableValue.parse(new Yaml(new SafeConstructor()).load(fileContent))
 
     require(
       result.validationErrors.isEmpty,

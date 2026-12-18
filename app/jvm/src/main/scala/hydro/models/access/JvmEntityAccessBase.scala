@@ -23,7 +23,6 @@ import hydro.models.slick.StandardSlickEntityTableDefs.EntityModificationEntityD
 import hydro.models.Entity
 import hydro.models.slick.SlickEntityManager
 import hydro.models.UpdatableEntity
-import net.jcip.annotations.GuardedBy
 import org.reactivestreams.Publisher
 
 import scala.collection.immutable.Seq
@@ -69,7 +68,7 @@ abstract class JvmEntityAccessBase(implicit clock: Clock) extends EntityAccess {
   }
 
   def persistEntityModifications(modifications: Seq[EntityModification])(implicit user: User): Unit = {
-    Await.ready(persistEntityModificationsAsync(modifications), scala.concurrent.duration.Duration.Inf)
+    Await.result(persistEntityModificationsAsync(modifications), scala.concurrent.duration.Duration.Inf)
   }
 
   def persistEntityModificationsAsync(
@@ -131,20 +130,19 @@ abstract class JvmEntityAccessBase(implicit clock: Clock) extends EntityAccess {
 
   // ********** Private inner types ********** //
   private object EntityModificationAsyncProcessor {
-    @GuardedBy("this")
+    // Only accessed on `singleThreadedExecutor`
     private val alreadySeenAddsAndRemoves: mutable.Set[EntityModification] = mutable.Set()
 
     private val singleThreadedExecutor =
       ExecutionContext.fromExecutorService(Executors.newSingleThreadExecutor())
 
-    def processAsync(modifications: Seq[EntityModification])(implicit user: User): Future[Unit] =
-      this.synchronized {
-        val uniqueModifications = modifications.filterNot(alreadySeenAddsAndRemoves)
-        alreadySeenAddsAndRemoves ++= uniqueModifications.filter(m =>
-          m.isInstanceOf[EntityModification.Add[_]] || m.isInstanceOf[EntityModification.Remove[_]]
-        )
-        Future(processSync(uniqueModifications))(singleThreadedExecutor)
+    def processAsync(modifications: Seq[EntityModification])(implicit user: User): Future[Unit] = {
+      if (modifications.isEmpty) {
+        Future.successful((): Unit)
+      } else {
+        Future(processSync(modifications))(singleThreadedExecutor)
       }
+    }
 
     private def processSync(modifications: Seq[EntityModification])(implicit user: User): Unit =
       logExceptions {
@@ -167,76 +165,93 @@ abstract class JvmEntityAccessBase(implicit clock: Clock) extends EntityAccess {
           }
         }
 
-        val existingModifications: mutable.Set[EntityModification] =
-          mutable.Set() ++
-            dbRun(
-              newSlickQuery[EntityModificationEntity]()
-                .filter(_.entityId inSet modifications.map(_.entityId).toSet)
-                .result
-            )
-              .map(_.modification)
-
-        // Remove some time from the next update token because a slower persistEntityModifications() invocation B
-        // could start earlier but end later than invocation A. If the WebSocket closes before the modifications B
-        // get published, the `nextUpdateToken` value returned by A must be old enough so that modifications from
-        // B all happened after it.
-        val nextUpdateToken = toUpdateToken(clock.nowInstant minus Duration.ofSeconds(20))
-
-        val modificationBundler = new ModificationBundler(
-          triggerEveryNAdditions = 20,
-          triggerFunction = modifications =>
-            entityModificationPublisher_.trigger(EntityModificationsWithToken(modifications, nextUpdateToken)),
-        )
-
-        for (modification <- modifications) {
-          if (eclipsedByExistingModification(modification, existingModifications)) {
-            println(s"  Note: Modification marked as duplicate: modification = $modification")
-          } else {
-            existingModifications += modification
-
-            // Apply modification
-            val entityType = modification.entityType
-            modification match {
-              case EntityModification.Add(entity) =>
-                getManager(entityType).addNew(entityType.checkRightType(entity))
-              case EntityModification.Update(entity) =>
-                def updateInner[E <: entityType.get with UpdatableEntity] = {
-                  implicit val castEntityType = entityType.asInstanceOf[EntityType[E]]
-                  val maybeExistingEntity = DbResultSet
-                    .fromExecutor(inMemoryEntityDatabase.queryExecutor[E])
-                    .findOne(ModelFields.id[E] === entity.id)
-
-                  maybeExistingEntity match {
-                    case Some(existingEntity) =>
-                      val mergedEntity = UpdatableEntity.merge(existingEntity, entity.asInstanceOf[E])
-                      getManager(castEntityType).updateIfExists(mergedEntity)
-                    case None => // Do nothing (don't upsert)
-                  }
-                }
-                updateInner
-              case EntityModification.Remove(entityId) =>
-                getManager(entityType).removeIfExists(entityId)
-            }
-
-            // Add modification
-            SlickEntityManager
-              .forType[EntityModificationEntity]
-              .addNew(
-                EntityModificationEntity(
-                  idOption = Some(EntityModification.generateRandomId()),
-                  userId = user.id,
-                  modification = modification,
-                  instant = clock.nowInstant,
-                )
+        val unseenModifications = modifications.filterNot(alreadySeenAddsAndRemoves)
+        if (unseenModifications.nonEmpty) {
+          val existingModifications: mutable.Set[EntityModification] =
+            mutable.Set() ++
+              dbRun(
+                newSlickQuery[EntityModificationEntity]()
+                  .filter(_.entityId inSet unseenModifications.map(_.entityId).toSet)
+                  .result
               )
+                .map(_.modification)
 
-            inMemoryEntityDatabase.update(modification)
+          // Remove some time from the next update token because a slower persistEntityModifications() invocation B
+          // could start earlier but end later than invocation A. If the WebSocket closes before the modifications B
+          // get published, the `nextUpdateToken` value returned by A must be old enough so that modifications from
+          // B all happened after it.
+          val nextUpdateToken = toUpdateToken(clock.nowInstant minus Duration.ofSeconds(20))
 
-            modificationBundler.addModificationAndMaybeTrigger(modification)
+          val modificationBundler = new ModificationBundler(
+            triggerEveryNAdditions = 20,
+            triggerFunction = modifications =>
+              entityModificationPublisher_.trigger(
+                EntityModificationsWithToken(modifications, nextUpdateToken)
+              ),
+          )
+
+          for (modification <- unseenModifications) {
+            if (
+              alreadySeenAddsAndRemoves.contains(modification) ||
+              eclipsedByExistingModification(modification, existingModifications)
+            ) {
+              println(s"  Note: Modification marked as duplicate: modification = $modification")
+            } else {
+              // Build entity mutation DBIO action
+              val entityType = modification.entityType
+              val entityWriteAction: DBIO[Any] = modification match {
+                case EntityModification.Add(entity) =>
+                  getManager(entityType).addNewAction(entityType.checkRightType(entity))
+                case EntityModification.Update(entity) =>
+                  def updateInner[E <: entityType.get with UpdatableEntity]: DBIO[Any] = {
+                    implicit val castEntityType = entityType.asInstanceOf[EntityType[E]]
+                    val maybeExistingEntity = DbResultSet
+                      .fromExecutor(inMemoryEntityDatabase.queryExecutor[E])
+                      .findOne(ModelFields.id[E] === entity.id)
+
+                    maybeExistingEntity match {
+                      case Some(existingEntity) =>
+                        val mergedEntity = UpdatableEntity.merge(existingEntity, entity.asInstanceOf[E])
+                        getManager(castEntityType).updateIfExistsAction(mergedEntity)
+                      case None => // Do nothing (don't upsert)
+                        DBIO.successful((): Unit)
+                    }
+                  }
+                  updateInner
+                case EntityModification.Remove(entityId) =>
+                  getManager(entityType).removeIfExistsAction(entityId)
+              }
+
+              // Build modification log DBIO action
+              val modificationLogAction: DBIO[Unit] = SlickEntityManager
+                .forType[EntityModificationEntity]
+                .addNewAction(
+                  EntityModificationEntity(
+                    idOption = Some(EntityModification.generateRandomId()),
+                    userId = user.id,
+                    modification = modification,
+                    instant = clock.nowInstant,
+                  )
+                )
+
+              // Persist entity mutation and modification log atomically
+              dbRun(DBIO.seq(entityWriteAction, modificationLogAction).transactionally)
+
+              // Update in-memory state and publish only after DB transaction commits
+              existingModifications += modification
+              if (
+                modification.isInstanceOf[EntityModification.Add[_]] ||
+                modification.isInstanceOf[EntityModification.Remove[_]]
+              ) {
+                alreadySeenAddsAndRemoves += modification
+              }
+              inMemoryEntityDatabase.update(modification)
+              modificationBundler.addModificationAndMaybeTrigger(modification)
+            }
           }
-        }
 
-        modificationBundler.forceTrigger()
+          modificationBundler.forceTrigger()
+        }
       }
 
     private class ModificationBundler(

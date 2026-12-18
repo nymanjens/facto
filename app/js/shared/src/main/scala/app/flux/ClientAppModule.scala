@@ -4,6 +4,7 @@ import app.api.ScalaJsApi.GetInitialDataResponse
 import app.api.ScalaJsApiClient
 import app.models.accounting.config.Config
 import app.models.user.User
+import hydro.common.time.Clock
 import hydro.flux.action.Module
 import hydro.flux.router.Page
 import japgolly.scalajs.react.extra.router.Router
@@ -11,6 +12,7 @@ import japgolly.scalajs.react.extra.router.Router
 final class ClientAppModule(implicit
     getInitialDataResponse: GetInitialDataResponse,
     scalaJsApiClient: ScalaJsApiClient,
+    clock: Clock,
 ) {
 
   // Unpack arguments
@@ -18,8 +20,6 @@ final class ClientAppModule(implicit
   implicit private val user: User = getInitialDataResponse.user
 
   // Create and unpack common modules
-  private val commonTimeModule = new hydro.common.time.Module
-  implicit private val clock = commonTimeModule.clock
   private val commonModule = new hydro.common.Module
   implicit private val i18n = commonModule.i18n
 

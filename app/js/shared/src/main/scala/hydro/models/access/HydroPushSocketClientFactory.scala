@@ -1,27 +1,28 @@
 package hydro.models.access
 
 import java.nio.ByteBuffer
-import java.time
 import java.time.Instant
 
+import app.AppVersion
+import app.api.Picklers._
 import app.api.ScalaJsApi.HydroPushSocketPacket
 import app.api.ScalaJsApi.HydroPushSocketPacket.EntityModificationsWithToken
 import app.api.ScalaJsApi.UpdateToken
 import boopickle.Default.Unpickle
-import boopickle.Default._
-import app.api.Picklers._
-import app.AppVersion
+import hydro.common.JsLoggingUtils.logExceptions
+import hydro.common.JsLoggingUtils.logFailure
 import hydro.common.Listenable
 import hydro.common.Listenable.WritableListenable
+import hydro.common.SerializingTaskQueue
 import hydro.common.time.Clock
+import hydro.common.time.JavaTimeImplicits._
 import hydro.common.websocket.WebsocketClient
 import org.scalajs.dom
 import org.scalajs.dom.raw.Event
-import hydro.common.time.JavaTimeImplicits._
-import org.scalajs
 
 import scala.async.Async.async
 import scala.async.Async.await
+import scala.collection.mutable
 import scala.concurrent.Future
 import scala.concurrent.Promise
 import scala.concurrent.duration._
@@ -31,16 +32,27 @@ import scala.scalajs.js
 final class HydroPushSocketClientFactory(implicit clock: Clock) {
 
   private val _pushClientsAreOnline: WritableListenable[Boolean] = WritableListenable(true)
+  private val activeClients: mutable.Set[HydroPushSocketClient] = mutable.LinkedHashSet()
 
   private[access] def createClient(
       name: String,
       updateToken: UpdateToken,
       onMessageReceived: EntityModificationsWithToken => Future[Unit],
-  ): HydroPushSocketClient =
-    new HydroPushSocketClient(name, updateToken, onMessageReceived)
+  ): HydroPushSocketClient = {
+    val client = new HydroPushSocketClient(name, updateToken, onMessageReceived)
+    activeClients.add(client)
+    client
+  }
 
   /** Returns true if a push client socket is open or if there is no reason to believe it wouldn't be able to open. */
   def pushClientsAreOnline: Listenable[Boolean] = _pushClientsAreOnline
+
+  /** Immediately tears down and re-opens all active push client connections. */
+  def reconnectNow(): Unit = {
+    for (client <- activeClients.toVector) {
+      client.reconnectNow()
+    }
+  }
 
   private[access] final class HydroPushSocketClient private[HydroPushSocketClientFactory] (
       name: String,
@@ -49,51 +61,169 @@ final class HydroPushSocketClientFactory(implicit clock: Clock) {
   ) {
 
     private val firstMessageWasProcessedPromise: Promise[Unit] = Promise()
+    private val incomingMessageQueue: SerializingTaskQueue = SerializingTaskQueue.create()
+
     private var lastUpdateToken: UpdateToken = updateToken
     private var lastStartToOpenTime: Instant = clock.nowInstant
     private var lastPacketTime: Instant = clock.nowInstant
 
-    private var isClosed = false
-    private var websocketClient: Option[Future[WebsocketClient[ByteBuffer]]] = Some(
+    private var isClosed: Boolean = false
+    private var reconnectAttempt: Int = 0
+    private var reconnectTimerHandle: Option[js.timers.SetTimeoutHandle] = None
+    private var watchdogTimerHandle: Option[js.timers.SetTimeoutHandle] = None
+    private var activeHandle: Option[WebsocketClient.Handle[ByteBuffer]] = Some(
       openWebsocketClient(updateToken)
     )
 
-    private val onlineListener: js.Function1[Event, Unit] = _ => openWebsocketIfEmpty()
+    private val wakeupListener: js.Function1[Event, Unit] = _ =>
+      logExceptions {
+        onWakeupOrFocus()
+      }
+    private val visibilityChangeListener: js.Function1[Event, Unit] = _ =>
+      logExceptions {
+        val isHidden =
+          dom.document.asInstanceOf[js.Dynamic].hidden.asInstanceOf[js.UndefOr[Boolean]].getOrElse(false)
+        if (!isHidden) {
+          onWakeupOrFocus()
+        }
+      }
 
-    dom.window.addEventListener("online", onlineListener)
-    dom.window.addEventListener("focus", onlineListener)
+    dom.window.addEventListener("online", wakeupListener)
+    dom.window.addEventListener("focus", wakeupListener)
+    dom.window.addEventListener("pageshow", wakeupListener)
+    dom.document.addEventListener("visibilitychange", visibilityChangeListener)
     startCheckingLastPacketTimeNotTooLongAgo()
 
     def firstMessageWasProcessedFuture: Future[Unit] = firstMessageWasProcessedPromise.future
 
+    def reconnectNow(): Unit = {
+      if (!isClosed) {
+        forceReconnect("manual reconnect requested")
+      }
+    }
+
     def close(): Unit = {
-      if (websocketClient.isDefined) {
-        websocketClient.get.map(_.close())
-      }
-      websocketClient = Some(Future.failed(new IllegalStateException("WebSocket is closed")))
       isClosed = true
-      dom.window.removeEventListener("online", onlineListener)
-      dom.window.removeEventListener("focus", onlineListener)
+      activeClients.remove(this)
+      cancelReconnectTimer()
+      watchdogTimerHandle.foreach(js.timers.clearTimeout)
+      watchdogTimerHandle = None
+
+      val oldHandle = activeHandle
+      activeHandle = None
+      oldHandle.foreach(_.close())
+
+      dom.window.removeEventListener("online", wakeupListener)
+      dom.window.removeEventListener("focus", wakeupListener)
+      dom.window.removeEventListener("pageshow", wakeupListener)
+      dom.document.removeEventListener("visibilitychange", visibilityChangeListener)
     }
 
-    private def openWebsocketIfEmpty() = {
-      if (websocketClient.isEmpty) {
-        websocketClient = Some(openWebsocketClient(lastUpdateToken))
+    private def onWakeupOrFocus(): Unit = {
+      if (isClosed) {
+        return
+      }
+
+      activeHandle match {
+        case None =>
+          reconnectAttempt = 0
+          openWebsocketIfEmpty()
+
+        case Some(handle) =>
+          val staleThreshold = java.time.Duration.ofSeconds(7)
+          val now = clock.nowInstant
+          if (handle.openFuture.value.exists(_.isFailure)) {
+            forceReconnect("wakeup with failed WebSocket")
+          } else if (!handle.openFuture.isCompleted && (now - lastStartToOpenTime) > staleThreshold) {
+            forceReconnect("wakeup with stuck CONNECTING WebSocket")
+          } else if (
+            handle.openFuture.isCompleted &&
+            (now - lastPacketTime) > staleThreshold &&
+            (now - lastStartToOpenTime) > staleThreshold
+          ) {
+            forceReconnect("wakeup with stale WebSocket")
+          }
       }
     }
 
-    private def openWebsocketClient(updateToken: UpdateToken): Future[WebsocketClient[ByteBuffer]] = {
+    private def forceReconnect(reason: String): Unit = {
+      if (isClosed) {
+        return
+      }
+      println(s"  [$name] Reconnecting WebSocket ($reason)")
+      cancelReconnectTimer()
+      val oldHandle = activeHandle
+      activeHandle = None
+      oldHandle.foreach(_.close())
+      reconnectAttempt = 0
+      openWebsocketIfEmpty()
+    }
+
+    private def openWebsocketIfEmpty(): Unit = {
+      if (!isClosed && activeHandle.isEmpty) {
+        cancelReconnectTimer()
+        activeHandle = Some(openWebsocketClient(lastUpdateToken))
+      }
+    }
+
+    private def scheduleReconnectWithBackoff(): Unit = {
+      if (!isClosed && activeHandle.isEmpty && reconnectTimerHandle.isEmpty) {
+        val delayMillis = math.min(10000, 500 * (1 << math.min(reconnectAttempt, 5)))
+        reconnectAttempt += 1
+        reconnectTimerHandle = Some(
+          js.timers.setTimeout(delayMillis.milliseconds) {
+            logExceptions {
+              reconnectTimerHandle = None
+              openWebsocketIfEmpty()
+            }
+          }
+        )
+      }
+    }
+
+    private def cancelReconnectTimer(): Unit = {
+      reconnectTimerHandle.foreach(js.timers.clearTimeout)
+      reconnectTimerHandle = None
+    }
+
+    private def openWebsocketClient(token: UpdateToken): WebsocketClient.Handle[ByteBuffer] = {
       lastStartToOpenTime = clock.nowInstant
-      WebsocketClient.open[ByteBuffer](
+      var thisHandle: WebsocketClient.Handle[ByteBuffer] = null
+
+      def handleDisconnect(reason: String): Unit = {
+        if (!isClosed && activeHandle.contains(thisHandle)) {
+          activeHandle = None
+          thisHandle.close()
+          _pushClientsAreOnline.set(false)
+          firstMessageWasProcessedPromise.tryFailure(
+            new RuntimeException(s"[$name] $reason before first message was processed")
+          )
+          scheduleReconnectWithBackoff()
+        }
+      }
+
+      thisHandle = WebsocketClient.openHandle[ByteBuffer](
         name = name,
-        websocketPath = s"websocket/hydropush/$updateToken/",
-        onMessageReceived = bytes =>
-          async {
+        websocketPath = s"websocket/hydropush/$token/",
+        onMessageReceived = bytes => {
+          if (!isClosed && activeHandle.contains(thisHandle)) {
+            // Update liveness immediately upon receiving any frame (before async processing)
+            lastPacketTime = clock.nowInstant
+            reconnectAttempt = 0
+            _pushClientsAreOnline.set(true)
+
             val packet = Unpickle[HydroPushSocketPacket].fromBytes(bytes)
             packet match {
               case modificationsWithToken: EntityModificationsWithToken =>
-                await(onMessageReceived(modificationsWithToken))
-                firstMessageWasProcessedPromise.trySuccess((): Unit)
+                logFailure {
+                  incomingMessageQueue.schedule {
+                    async {
+                      await(onMessageReceived(modificationsWithToken))
+                      lastUpdateToken = modificationsWithToken.nextUpdateToken
+                      firstMessageWasProcessedPromise.trySuccess((): Unit)
+                    }
+                  }
+                }
               case HydroPushSocketPacket.Heartbeat => // Do nothing
               case HydroPushSocketPacket.VersionCheck(versionString) =>
                 if (versionString != AppVersion.versionString) {
@@ -101,49 +231,51 @@ final class HydroPushSocketClientFactory(implicit clock: Clock) {
                   dom.window.location.reload( /* forcedReload = */ true)
                 }
             }
-            _pushClientsAreOnline.set(true)
-            lastPacketTime = clock.nowInstant
-          },
-        onClose = () => {
-          websocketClient = None
-          js.timers.setTimeout(10.seconds)(openWebsocketIfEmpty())
-          _pushClientsAreOnline.set(false)
-          firstMessageWasProcessedPromise.tryFailure(
-            new RuntimeException(s"[$name] WebSocket was closed before first message was processed")
-          )
+          }
         },
+        onError = () => handleDisconnect("WebSocket encountered an error"),
+        onClose = () => handleDisconnect("WebSocket was closed"),
       )
+      thisHandle
     }
 
     /**
-     * This method checks that we get regular heartbeats. If not, it closes and re-opens the connection.
-     *
-     * This aims to solve a bug that sometimes the connection seems to be open while nothing actually gets received.
+     * Periodically checks that regular heartbeats arrive and that sockets do not remain stuck in CONNECTING.
+     * If a connection appears dead, it is closed and re-opened immediately.
      */
     private def startCheckingLastPacketTimeNotTooLongAgo(): Unit = {
-      val timeoutDuration = 15.seconds
+      val checkInterval = 5.seconds
+      val heartbeatTimeout = java.time.Duration.ofSeconds(15)
       def cyclicLogic(): Unit = {
-        websocketClient match {
-          case Some(clientFuture)
-              if clientFuture.isCompleted &&
-                !isClosed &&
-                (clock.nowInstant - lastPacketTime) > java.time.Duration.ofSeconds(10) &&
-                (clock.nowInstant - lastStartToOpenTime) > java.time.Duration.ofSeconds(10) =>
-            println(
-              s"  [$name] WebSocket didn't receive heartbeat for $timeoutDuration. Closing and restarting connection"
-            )
-            websocketClient = None
-            clientFuture.value.get.get.close()
-
-            openWebsocketIfEmpty()
-          case _ =>
-        }
-
-        if (!isClosed) {
-          js.timers.setTimeout(timeoutDuration)(cyclicLogic())
+        try {
+          logExceptions {
+            activeHandle match {
+              case Some(handle) if !isClosed =>
+                val now = clock.nowInstant
+                if (handle.openFuture.value.exists(_.isFailure)) {
+                  forceReconnect("WebSocket open future failed")
+                } else if (
+                  !handle.openFuture.isCompleted &&
+                  (now - lastStartToOpenTime) > heartbeatTimeout
+                ) {
+                  forceReconnect(s"WebSocket stuck in CONNECTING for >$heartbeatTimeout")
+                } else if (
+                  handle.openFuture.isCompleted &&
+                  (now - lastPacketTime) > heartbeatTimeout &&
+                  (now - lastStartToOpenTime) > heartbeatTimeout
+                ) {
+                  forceReconnect(s"WebSocket didn't receive heartbeat for >$heartbeatTimeout")
+                }
+              case _ =>
+            }
+          }
+        } finally {
+          if (!isClosed) {
+            watchdogTimerHandle = Some(js.timers.setTimeout(checkInterval)(cyclicLogic()))
+          }
         }
       }
-      cyclicLogic()
+      watchdogTimerHandle = Some(js.timers.setTimeout(checkInterval)(cyclicLogic()))
     }
   }
 }

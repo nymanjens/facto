@@ -2,5 +2,6 @@ package hydro.common.time
 
 final class Module {
 
-  implicit lazy val clock: Clock = new JsClock
+  lazy val jsClock: JsClock = new JsClock
+  implicit lazy val clock: Clock = jsClock
 }

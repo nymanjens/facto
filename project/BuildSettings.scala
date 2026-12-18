@@ -95,14 +95,13 @@ object BuildSettings {
     // For assets only
     "jquery" -> "3.7.1",
     "bootstrap" -> "3.4.1",
-    "metismenu" -> "1.1.3",
+    "metismenu" -> "3.0.7",
     "font-awesome" -> "4.6.3",
-    "startbootstrap-sb-admin-2" -> "1.0.7",
+    "startbootstrap-sb-admin-2" -> "3.3.7",
     // Used in ScalaJS code
-    "lokijs" -> "1.4.2",
+    "lokijs" -> "1.5.12",
     "react" -> "16.14.0",
     "react-dom" -> "16.14.0",
-    "react-tag-input" -> "4.9.1",
     "react-autosuggest" -> "10.1.0",
     "recharts" -> "1.8.5",
     "mousetrap" -> "^1.6.2",

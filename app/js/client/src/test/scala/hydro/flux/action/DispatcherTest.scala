@@ -44,5 +44,62 @@ object DispatcherTest extends TestSuite {
 
       dispatched ==> true
     }
+
+    "recovers isDispatching after a callback throws synchronously" - async {
+      var shouldThrow = true
+      val dispatchedActions: mutable.Buffer[Action] = mutable.Buffer()
+      dispatcher.registerAsync(action => {
+        if (shouldThrow) {
+          shouldThrow = false
+          throw new RuntimeException("boom")
+        }
+        dispatchedActions += action
+        Future.successful((): Unit)
+      })
+
+      try {
+        dispatcher.dispatch(testAction)
+        throw new java.lang.AssertionError("expected RuntimeException")
+      } catch {
+        case _: RuntimeException => // expected
+      }
+
+      // Subsequent dispatch must succeed rather than failing with isDispatching == true
+      await(dispatcher.dispatch(testAction))
+      dispatchedActions ==> mutable.Buffer(testAction, StandardActions.Done(testAction))
+    }
+
+    "StateStore recovers isCallingListeners after a listener throws" - {
+      val store = new TestStateStore()
+      var shouldThrow = true
+      var updatesReceived = 0
+      store.register(() => {
+        if (shouldThrow) {
+          shouldThrow = false
+          throw new RuntimeException("listener boom")
+        }
+        updatesReceived += 1
+      })
+
+      try {
+        store.set(1)
+        throw new java.lang.AssertionError("expected RuntimeException")
+      } catch {
+        case _: RuntimeException => // expected
+      }
+
+      // Subsequent state updates and registrations must succeed
+      store.set(2)
+      updatesReceived ==> 1
+    }
+  }
+
+  private final class TestStateStore extends hydro.flux.stores.StateStore[Int] {
+    private var value = 0
+    override def state: Int = value
+    def set(newValue: Int): Unit = {
+      value = newValue
+      invokeStateUpdateListeners()
+    }
   }
 }

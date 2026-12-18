@@ -37,8 +37,11 @@ abstract class StateStore[State] {
   protected final def invokeStateUpdateListeners(): Unit = {
     checkNotCallingListeners()
     isCallingListeners = true
-    _stateUpdateListeners.foreach(_.onStateUpdate())
-    isCallingListeners = false
+    try {
+      _stateUpdateListeners.foreach(_.onStateUpdate())
+    } finally {
+      isCallingListeners = false
+    }
   }
 
   final def stateUpdateListeners: scala.collection.Set[StateStore.Listener] = _stateUpdateListeners

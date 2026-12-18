@@ -13,8 +13,11 @@ import org.scalajs.dom.experimental.sharedworkers.SharedWorkerGlobalScope
 import scala.collection.mutable
 import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 import scala.scalajs.js
+import scala.util.control.NonFatal
 
 private[worker] object SharedWorkerFacadeImpl extends JsWorkerClientFacade with JsWorkerServerFacade {
+
+  private val disconnectControlMessage = "__hydro_shared_worker_port_disconnect__"
 
   override def setUpClient(scriptUrl: String, onMessage: js.Any => Unit): JsWorkerClient = {
     println("  Setting up SharedWorker client...")
@@ -24,6 +27,33 @@ private[worker] object SharedWorkerFacadeImpl extends JsWorkerClientFacade with 
       onMessage(event.data.asInstanceOf[js.Any])
     }
     worker.port.start()
+
+    var disconnected = false
+    def disconnectPort(): Unit = {
+      if (!disconnected) {
+        disconnected = true
+        try {
+          worker.port.postMessage(disconnectControlMessage)
+          worker.port.close()
+        } catch {
+          case NonFatal(e) =>
+            println(s"  Failed to disconnect SharedWorker port: $e")
+            e.printStackTrace()
+        }
+      }
+    }
+
+    dom.window.addEventListener(
+      "pagehide",
+      (event: dom.Event) => {
+        val persisted =
+          event.asInstanceOf[js.Dynamic].persisted.asInstanceOf[js.UndefOr[Boolean]].getOrElse(false)
+        if (!persisted) {
+          disconnectPort()
+        }
+      },
+    )
+    dom.window.addEventListener("unload", (_: dom.Event) => disconnectPort())
 
     println("  Setting up SharedWorker client: Done")
 
@@ -37,15 +67,46 @@ private[worker] object SharedWorkerFacadeImpl extends JsWorkerClientFacade with 
 
     val connectedPorts: mutable.Buffer[MessagePort] = mutable.Buffer()
 
-    def onMessage(senderPort: MessagePort)(msg: dom.MessageEvent) = {
-      workerScriptLogic.onMessage(msg.data.asInstanceOf[js.Any]) foreach { response =>
-        senderPort.postMessage(message = response.response)
+    def removeAndClosePort(port: MessagePort): Unit = {
+      connectedPorts -= port
+      try {
+        port.close()
+      } catch {
+        case NonFatal(e) =>
+          println(s"  Failed to close SharedWorker port: $e")
+          e.printStackTrace()
+      }
+    }
 
-        if (!js.isUndefined(response.responseToBroadcastToOtherPorts)) {
-          for {
-            port <- connectedPorts
-            if port != senderPort
-          } port.postMessage(response.responseToBroadcastToOtherPorts)
+    def onMessage(senderPort: MessagePort)(msg: dom.MessageEvent): Unit = {
+      if (msg.data == disconnectControlMessage) {
+        removeAndClosePort(senderPort)
+      } else {
+        workerScriptLogic.onMessage(msg.data.asInstanceOf[js.Any]) foreach { response =>
+          try {
+            senderPort.postMessage(message = response.response)
+          } catch {
+            case NonFatal(e) =>
+              println(s"  Failed to post response to SharedWorker port; removing port: $e")
+              e.printStackTrace()
+              removeAndClosePort(senderPort)
+          }
+
+          if (!js.isUndefined(response.responseToBroadcastToOtherPorts)) {
+            for {
+              port <- connectedPorts.toVector
+              if port != senderPort
+            } {
+              try {
+                port.postMessage(response.responseToBroadcastToOtherPorts)
+              } catch {
+                case NonFatal(e) =>
+                  println(s"  Failed to broadcast response to SharedWorker port; removing port: $e")
+                  e.printStackTrace()
+                  removeAndClosePort(port)
+              }
+            }
+          }
         }
       }
     }

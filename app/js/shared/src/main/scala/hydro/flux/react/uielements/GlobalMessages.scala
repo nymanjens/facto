@@ -36,7 +36,7 @@ final class GlobalMessages(implicit globalMessagesStore: GlobalMessagesStore, i1
       state.maybeMessage match {
         case None => <.span()
         case Some(message) =>
-          Bootstrap.Alert(variant = Variant.info)(
+          Bootstrap.Alert(variant = GlobalMessages.alertVariant(message.messageType))(
             ^.className := "global-messages",
             <.span(
               Bootstrap.Icon(iconClassName(message.messageType))(
@@ -65,5 +65,13 @@ final class GlobalMessages(implicit globalMessagesStore: GlobalMessagesStore, i1
       case Message.Type.Success => "fa fa-check"
       case Message.Type.Failure => "fa fa-warning"
     }
+  }
+}
+
+object GlobalMessages {
+  private[uielements] def alertVariant(messageType: Message.Type): Variant = messageType match {
+    case Message.Type.Working => Variant.info
+    case Message.Type.Success => Variant.success
+    case Message.Type.Failure => Variant.danger
   }
 }
