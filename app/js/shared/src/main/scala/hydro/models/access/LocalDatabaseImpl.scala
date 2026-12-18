@@ -24,6 +24,7 @@ import org.scalajs.dom.console
 import scala.async.Async.async
 import scala.async.Async.await
 import scala.collection.immutable.Seq
+import scala.collection.mutable
 import scala.concurrent.Future
 import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 import scala.scalajs.js
@@ -155,34 +156,57 @@ private final class LocalDatabaseImpl(implicit
       // - It is assumed to be very unlikely that the same entity is simultaneously modified in
       //   two different instances
 
-      val updatesToExistingEntityMap: Map[EntityModification, Option[Entity]] =
-        await(
-          Future.sequence(
-            modifications
-              .filter(m => m.isInstanceOf[EntityModification.Update[_]])
-              .map { m =>
-                def inner[E <: Entity: EntityType] =
-                  DbResultSet
-                    .fromExecutor(queryExecutor[E]())
-                    .findOne(ModelFields.id[E] === m.entityId)
-                    .map(e => m -> e)
-                inner(m.entityType)
-              }
+      // Batch all Update lookups into a single AnyOf(id, ids) query per entityType instead of N round-trips.
+      val updateModifications = modifications.collect { case m: EntityModification.Update[_] => m }
+      val fetchedEntitiesByKey: Map[(String, Long), Entity] =
+        if (updateModifications.isEmpty) {
+          Map()
+        } else {
+          val fetchedPerType: Seq[Seq[((String, Long), Entity)]] = await(
+            Future.sequence(
+              updateModifications
+                .groupBy(_.entityType)
+                .toVector
+                .map { case (entityType, modsForType) =>
+                  def inner[E <: Entity](implicit
+                      et: EntityType[E]
+                  ): Future[Seq[((String, Long), Entity)]] = {
+                    val distinctIds = modsForType.map(_.entityId).distinct
+                    DbResultSet
+                      .fromExecutor(queryExecutor[E]())
+                      .filter(ModelFields.id[E] isAnyOf distinctIds)
+                      .data()
+                      .map(_.map(e => ((et.name, e.id), e: Entity)))
+                  }
+                  inner(entityType)
+                }
+            )
           )
-        ).toMap
+          fetchedPerType.flatten.toMap
+        }
+
+      // Track in-batch state transitions so Add+Update or multiple Updates for the same entity merge cleanly.
+      val currentEntitiesByKey: mutable.Map[(String, Long), Entity] =
+        mutable.Map() ++ fetchedEntitiesByKey
 
       await(webWorker.applyWriteOperations(modifications flatMap {
         case modification @ EntityModification.Add(entity) =>
           implicit val entityType = modification.entityType
+          val key = (entityType.name, entity.id)
+          if (!currentEntitiesByKey.contains(key)) {
+            currentEntitiesByKey.put(key, entity)
+          }
           Some(WriteOperation.Insert(collectionNameOf(entityType), Scala2Js.toJsMap(entity)))
         case modification @ EntityModification.Update(updatedEntity) =>
           def updateInner[E <: UpdatableEntity] = {
             implicit val entityType = modification.entityType.asInstanceOf[EntityType[E]]
-            val maybeExistingEntity = updatesToExistingEntityMap(modification).asInstanceOf[Option[E]]
+            val key = (entityType.name, updatedEntity.id)
+            val maybeExistingEntity = currentEntitiesByKey.get(key).asInstanceOf[Option[E]]
 
             maybeExistingEntity match {
               case Some(existingEntity) =>
                 val mergedEntity = UpdatableEntity.merge(existingEntity, updatedEntity.asInstanceOf[E])
+                currentEntitiesByKey.put(key, mergedEntity)
                 Some(WriteOperation.Update(collectionNameOf(entityType), Scala2Js.toJsMap(mergedEntity)))
               case None => // Do nothing (no upsert)
                 None
@@ -191,6 +215,7 @@ private final class LocalDatabaseImpl(implicit
           updateInner
         case modification @ EntityModification.Remove(id) =>
           val entityType = modification.entityType
+          currentEntitiesByKey.remove((entityType.name, id))
           Some(WriteOperation.Remove(collectionNameOf(entityType), Scala2Js.toJs(id)))
       }))
     }
@@ -284,12 +309,7 @@ private final class LocalDatabaseImpl(implicit
                   )) ++
                 Seq(
                   addSingletonCollectionOperation(),
-                  WriteOperation.AddCollection(
-                    pendingModificationsCollectionName,
-                    uniqueIndices = Seq("id"),
-                    indices = Seq(),
-                    broadcastWriteOperations = true,
-                  ),
+                  addPendingModificationsCollectionOperation(),
                 ) ++
                 Option(alsoSetSingleton).map { case (key, value) =>
                   implicit val converter = key.valueConverter
@@ -304,6 +324,11 @@ private final class LocalDatabaseImpl(implicit
     }
 
   override def registerPendingModificationsListener(listener: PendingModificationsListener): Unit = {
+    // Ensure the worker knows to broadcast writes on `pendingModifications` even when loaded from an
+    // existing IndexedDB snapshot (where resetAndInitialize() was not called).
+    serializingWriteQueue.schedule {
+      webWorker.applyWriteOperations(Seq(addPendingModificationsCollectionOperation()))
+    }
     webWorker.registerListener(new LocalDatabaseWebWorkerApi.ForClient.Listener {
       override def onWriteOperationsDone(writeOperations: Seq[WriteOperation]): Unit = {
         writeOperations.collect {
@@ -335,6 +360,15 @@ private final class LocalDatabaseImpl(implicit
       uniqueIndices = Seq("id"),
       indices = Seq(),
       broadcastWriteOperations = false,
+    )
+  }
+
+  private def addPendingModificationsCollectionOperation(): WriteOperation = {
+    WriteOperation.AddCollection(
+      pendingModificationsCollectionName,
+      uniqueIndices = Seq("id"),
+      indices = Seq(),
+      broadcastWriteOperations = true,
     )
   }
 }

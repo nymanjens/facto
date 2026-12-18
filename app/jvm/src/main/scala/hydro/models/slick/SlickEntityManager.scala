@@ -17,31 +17,40 @@ final class SlickEntityManager[E <: Entity] private (implicit val tableDef: Slic
   }
 
   // ********** Mutators ********** //
-  def addNew(entityWithId: E): Unit = {
+  def addNewAction(entityWithId: E): DBIO[Unit] = {
     require(entityWithId.idOption.isDefined, s"This entity has no id ($entityWithId)")
-    mustAffectOneSingleRow {
-      dbRun(newQuery.forceInsert(entityWithId))
-    }
+    newQuery
+      .forceInsert(entityWithId)
+      .map { affectedRows =>
+        require(affectedRows == 1, s"Query affected $affectedRows rows")
+      }(scala.concurrent.ExecutionContext.global)
+  }
+
+  def updateIfExistsAction(entityWithId: E): DBIO[Int] = {
+    require(entityWithId.idOption.isDefined, s"This entity has no id ($entityWithId)")
+    newQuery.filter(_.id === entityWithId.id).update(entityWithId)
+  }
+
+  def removeIfExistsAction(entityId: Long): DBIO[Int] = {
+    newQuery.filter(_.id === entityId).delete
+  }
+
+  def addNew(entityWithId: E): Unit = {
+    dbRun(addNewAction(entityWithId))
   }
 
   def updateIfExists(entityWithId: E): Unit = {
-    require(entityWithId.idOption.isDefined, s"This entity has no id ($entityWithId)")
-    dbRun(newQuery.filter(_.id === entityWithId.id).update(entityWithId))
+    dbRun(updateIfExistsAction(entityWithId))
   }
 
   def removeIfExists(entityId: Long): Unit = {
-    dbRun(newQuery.filter(_.id === entityId).delete)
+    dbRun(removeIfExistsAction(entityId))
   }
 
   // ********** Getters ********** //
   def fetchAll(): Seq[E] = dbRun(newQuery).toVector
 
   def newQuery: TableQuery[tableDef.Table] = new TableQuery(tableDef.table)
-
-  private def mustAffectOneSingleRow(query: => Int): Unit = {
-    val affectedRows = query
-    require(affectedRows == 1, s"Query affected $affectedRows rows")
-  }
 }
 object SlickEntityManager {
   def forType[E <: Entity: SlickEntityTableDef]: SlickEntityManager[E] = new SlickEntityManager[E]

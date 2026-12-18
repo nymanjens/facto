@@ -1,10 +1,16 @@
 package hydro.scala2js
 
+import java.time.Duration
 import java.time.Instant
+import java.time.Month.DECEMBER
+import java.time.Month.JANUARY
+import java.time.Month.JUNE
 import java.time.Month.MARCH
+import java.time.Month.MAY
 import app.common.testing.TestObjects._
 import app.models.access.ModelFields
 import app.models.user.User
+import hydro.common.time.JsClock
 import hydro.common.time.LocalDateTime
 import hydro.models.modification.EntityModification
 import hydro.models.modification.EntityType
@@ -94,7 +100,65 @@ object StandardConvertersTest extends TestSuite {
     }
 
     "LocalDateTimeConverter" - {
-      testToJsAndBack[LocalDateTime](LocalDateTime.of(2022, MARCH, 13, 12, 13))
+      "modern dates" - {
+        testToJsAndBack[LocalDateTime](LocalDateTime.of(2022, MARCH, 13, 12, 13))
+      }
+      "pre-1970 dates" - {
+        testToJsAndBack[LocalDateTime](LocalDateTime.of(1969, DECEMBER, 31, 23, 59))
+        testToJsAndBack[LocalDateTime](LocalDateTime.of(1969, DECEMBER, 31, 0, 0))
+        testToJsAndBack[LocalDateTime](LocalDateTime.of(1960, MAY, 1, 8, 15))
+      }
+      "epoch" - {
+        testToJsAndBack[LocalDateTime](LocalDateTime.of(1970, JANUARY, 1, 0, 0))
+      }
+      "post-2038 dates" - {
+        testToJsAndBack[LocalDateTime](LocalDateTime.of(2050, JANUARY, 1, 12, 30))
+        testToJsAndBack[LocalDateTime](LocalDateTime.of(2100, JUNE, 15, 23, 59))
+      }
+      "preserves lexicographical ordering" - {
+        val sortedDates = Seq(
+          LocalDateTime.of(1960, MAY, 1, 8, 15),
+          LocalDateTime.of(1969, DECEMBER, 31, 0, 0),
+          LocalDateTime.of(1969, DECEMBER, 31, 23, 59),
+          LocalDateTime.of(1970, JANUARY, 1, 0, 0),
+          LocalDateTime.of(2022, MARCH, 13, 12, 13),
+          LocalDateTime.of(2050, JANUARY, 1, 12, 30),
+          LocalDateTime.of(2100, JUNE, 15, 23, 59),
+        )
+        val encoded = sortedDates.map(Scala2Js.toJs(_).asInstanceOf[String])
+        encoded ==> encoded.sorted
+      }
+    }
+
+    "JsClock calibration" - {
+      val clock = new JsClock
+      val localRef = Instant.now()
+
+      clock.calibrateToServerInstant(
+        serverInstant = localRef.plusSeconds(3600),
+        localReferenceInstant = localRef,
+      )
+      val shiftedForward = Duration.between(Instant.now(), clock.nowInstant).toMillis
+      assert(shiftedForward > 3590000L && shiftedForward < 3610000L)
+
+      clock.calibrateToServerInstant(
+        serverInstant = localRef.minusSeconds(3600),
+        localReferenceInstant = localRef,
+      )
+      val shiftedBackward = Duration.between(Instant.now(), clock.nowInstant).toMillis
+      assert(shiftedBackward < -3590000L && shiftedBackward > -3610000L)
+    }
+
+    "EntityModification.pseudoUniqueIdentifier" - {
+      // Find a modification with a negative hashCode so sign extension would corrupt the upper 32 bits
+      val negativeHashMod = (1L to 1000L).iterator
+        .map(id => EntityModification.Remove[User](id))
+        .find(_.hashCode() < 0)
+        .get
+      val upper32 = (negativeHashMod.pseudoUniqueIdentifier >>> 32).toInt
+      val lower32 = negativeHashMod.pseudoUniqueIdentifier.toInt
+      upper32 ==> negativeHashMod.entityId.hashCode()
+      lower32 ==> negativeHashMod.hashCode()
     }
 
     "InstantConverter" - {

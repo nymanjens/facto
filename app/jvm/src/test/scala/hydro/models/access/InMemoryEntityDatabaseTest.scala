@@ -56,9 +56,11 @@ class InMemoryEntityDatabaseTest extends HookedSpecification {
   }
 
   "update()" in {
+    val cachedSortings = Sortings.create.withSorting(Sorting.ascBy(ModelFields.User.loginName))
+
     "Add" in {
       entitiesFetcher.setUsers(user1, user2)
-      implicit val database = new InMemoryEntityDatabase(entitiesFetcher)
+      implicit val database = new InMemoryEntityDatabase(entitiesFetcher, sortings = cachedSortings)
       triggerLazyFetching(database)
 
       database.update(EntityModification.Add(user3))
@@ -68,7 +70,7 @@ class InMemoryEntityDatabaseTest extends HookedSpecification {
 
     "Remove" in {
       entitiesFetcher.setUsers(user1, user2, user3, user4)
-      implicit val database = new InMemoryEntityDatabase(entitiesFetcher)
+      implicit val database = new InMemoryEntityDatabase(entitiesFetcher, sortings = cachedSortings)
       triggerLazyFetching(database)
 
       database.update(EntityModification.createRemove(user4))
@@ -79,7 +81,7 @@ class InMemoryEntityDatabaseTest extends HookedSpecification {
     "Update" in {
       "Full update" in {
         entitiesFetcher.setUsers(user1, user2, user3)
-        implicit val database = new InMemoryEntityDatabase(entitiesFetcher)
+        implicit val database = new InMemoryEntityDatabase(entitiesFetcher, sortings = cachedSortings)
         triggerLazyFetching(database)
 
         val user2Update = EntityModification.createUpdateAllFields(user2.copy(loginName = "login2_update"))
@@ -87,9 +89,9 @@ class InMemoryEntityDatabaseTest extends HookedSpecification {
 
         assertDatabaseContainsExactlySorted(user1, user2Update.updatedEntity, user3)
       }
-      "Partial update" in {
+      "Partial update with cached sortings preserves merged entity without duplicates" in {
         entitiesFetcher.setUsers(user1, user2, user3)
-        implicit val database = new InMemoryEntityDatabase(entitiesFetcher)
+        implicit val database = new InMemoryEntityDatabase(entitiesFetcher, sortings = cachedSortings)
         triggerLazyFetching(database)
 
         val user2UpdateA = EntityModification.createUpdate(
@@ -100,23 +102,32 @@ class InMemoryEntityDatabaseTest extends HookedSpecification {
           user2.copy(name = "name2_update"),
           fieldMask = Seq(ModelFields.User.name),
         )
+        val user2UpdateC = EntityModification.createUpdate(
+          user2.copy(isAdmin = true),
+          fieldMask = Seq(ModelFields.User.isAdmin),
+        )
         database.update(user2UpdateA)
         database.update(user2UpdateB)
+        database.update(user2UpdateC)
+
+        val expectedMergedLastUpdateTime = user2UpdateA.updatedEntity.lastUpdateTime
+          .merge(user2UpdateB.updatedEntity.lastUpdateTime, forceIncrement = false)
+          .merge(user2UpdateC.updatedEntity.lastUpdateTime, forceIncrement = false)
 
         assertDatabaseContainsExactlySorted(
           user1,
           user2.copy(
             loginName = "login2_update",
             name = "name2_update",
-            lastUpdateTime = user2UpdateA.updatedEntity.lastUpdateTime
-              .merge(user2UpdateB.updatedEntity.lastUpdateTime, forceIncrement = false),
+            isAdmin = true,
+            lastUpdateTime = expectedMergedLastUpdateTime,
           ),
           user3,
         )
       }
       "Ignored when already deleted" in {
         entitiesFetcher.setUsers(user1, user3)
-        implicit val database = new InMemoryEntityDatabase(entitiesFetcher)
+        implicit val database = new InMemoryEntityDatabase(entitiesFetcher, sortings = cachedSortings)
         triggerLazyFetching(database)
 
         val user2Update = EntityModification.createUpdateAllFields(user2)

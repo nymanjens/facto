@@ -98,7 +98,7 @@ final class ScalaJsApiServerFactory @Inject() (implicit
 
       val future = entityAccess.persistEntityModificationsAsync(modifications)
       if (waitUntilQueryReflectsModifications) {
-        Await.ready(future, atMost = Duration.Inf)
+        Await.result(future, atMost = Duration.Inf)
       }
     }
 

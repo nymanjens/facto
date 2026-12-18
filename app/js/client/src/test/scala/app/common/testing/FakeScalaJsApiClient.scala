@@ -22,6 +22,9 @@ final class FakeScalaJsApiClient extends ScalaJsApiClient {
 
   private val modificationsBuffer: ModificationsBuffer = new ModificationsBuffer()
   private val upsertedUserPrototypes: mutable.Buffer[UserPrototype] = mutable.Buffer()
+  private val _persistCalls: mutable.Buffer[(Seq[EntityModification], Boolean)] = mutable.Buffer()
+  private var failPersistWith: Option[Throwable] = None
+  private var persistGate: Option[Future[Unit]] = None
 
   // **************** Implementation of ScalaJsApiClient trait ****************//
   override def getInitialData() = ???
@@ -41,8 +44,17 @@ final class FakeScalaJsApiClient extends ScalaJsApiClient {
       modifications: Seq[EntityModification],
       waitUntilQueryReflectsModifications: Boolean,
   ) = {
-    modificationsBuffer.addModifications(modifications)
-    Future.successful((): Unit)
+    _persistCalls += ((modifications, waitUntilQueryReflectsModifications))
+    def finish(): Future[Unit] = failPersistWith match {
+      case Some(err) => Future.failed(err)
+      case None =>
+        modificationsBuffer.addModifications(modifications)
+        Future.successful((): Unit)
+    }
+    persistGate match {
+      case Some(gate) => gate.flatMap(_ => finish())
+      case None       => finish()
+    }
   }
 
   override def executeDataQuery[E <: Entity](dbQuery: DbQuery[E]) =
@@ -75,4 +87,14 @@ final class FakeScalaJsApiClient extends ScalaJsApiClient {
   def allModifications: Seq[EntityModification] = modificationsBuffer.getModifications()
 
   def allUpsertedUserPrototypes: Seq[UserPrototype] = upsertedUserPrototypes.toVector
+
+  def persistCalls: Seq[(Seq[EntityModification], Boolean)] = _persistCalls.toVector
+
+  def setFailPersistWith(error: Option[Throwable]): Unit = {
+    failPersistWith = error
+  }
+
+  def setPersistGate(gate: Option[Future[Unit]]): Unit = {
+    persistGate = gate
+  }
 }

@@ -11,6 +11,7 @@ import hydro.models.modification.EntityType
 import app.models.modification.EntityTypes
 import app.AppVersion
 import hydro.common.JsLoggingUtils.logFailure
+import hydro.common.SerializingTaskQueue
 import hydro.common.time.Clock
 import hydro.common.GuavaReplacement
 import hydro.models.Entity
@@ -23,6 +24,7 @@ import org.scalajs.dom.console
 import scala.async.Async.async
 import scala.async.Async.await
 import scala.collection.immutable.Seq
+import scala.collection.mutable
 import scala.concurrent.Future
 import scala.concurrent.Promise
 import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
@@ -35,6 +37,11 @@ final class HybridRemoteDatabaseProxy(futureLocalDatabase: FutureLocalDatabase)(
     hydroPushSocketClientFactory: HydroPushSocketClientFactory,
     entitySyncLogic: EntitySyncLogic,
 ) extends RemoteDatabaseProxy {
+
+  private val persistQueue: SerializingTaskQueue = SerializingTaskQueue.create()
+  private val pendingModificationsAcknowledgedListeners
+      : mutable.Buffer[(Seq[EntityModification], Boolean) => Future[Unit]] =
+    mutable.Buffer()
 
   override def queryExecutor[E <: Entity: EntityType]() = {
     new DbQueryExecutor.Async[E] {
@@ -97,14 +104,40 @@ final class HybridRemoteDatabaseProxy(futureLocalDatabase: FutureLocalDatabase)(
 
     futureLocalDatabase.option() match {
       case None =>
-        val serverUpdated =
-          apiClient.persistEntityModifications(modifications, waitUntilQueryReflectsModifications = true)
+        var serverPersisted: Boolean = false
+        var pendingAddedToLocalDb: Option[(LocalDatabase, Future[Unit])] = None
+        val serverUpdated = persistQueue.schedule {
+          async {
+            await(
+              apiClient.persistEntityModifications(
+                modifications,
+                waitUntilQueryReflectsModifications = true,
+              )
+            )
+            serverPersisted = true
+            pendingAddedToLocalDb match {
+              case Some((localDatabase, addFuture)) =>
+                await(addFuture)
+                await(localDatabase.removePendingModifications(modifications).map(_ => (): Unit))
+                await(notifyPendingModificationsAcknowledged(modifications, notifyListeners = false))
+                await(localDatabase.save())
+              case None =>
+                await(notifyPendingModificationsAcknowledged(modifications, notifyListeners = false))
+            }
+          }
+        }
 
-        // Apply changes to local database, but don't wait for it
+        // Apply changes to local database as soon as it finishes loading without blocking on an in-flight
+        // server call. If the server has not yet acknowledged the edit, mark it pending locally so it is
+        // persisted across tab closes; `serverUpdated` removes it once acknowledged.
         futureLocalDatabase.scheduleUpdateAtEnd(localDatabase =>
           async {
             await(entitySyncLogic.handleEntityModificationUpdate(modifications, localDatabase))
-            await(localDatabase.addPendingModifications(modifications))
+            if (!serverPersisted) {
+              val addFuture = localDatabase.addPendingModifications(modifications).map(_ => (): Unit)
+              pendingAddedToLocalDb = Some((localDatabase, addFuture))
+              await(addFuture)
+            }
             await(localDatabase.save())
           }
         )
@@ -114,32 +147,36 @@ final class HybridRemoteDatabaseProxy(futureLocalDatabase: FutureLocalDatabase)(
         )
 
       case Some(localDatabase) =>
-        val serverResponded = async {
-          // Also send all pending modifications. If we don't do this, an unsuccessful call for modification A
-          // followed by a successful call for modification B will result in B being applied to the server before A.
-          val pendingModifications = await(localDatabase.pendingModifications())
-          await(
-            apiClient.persistEntityModifications(
-              pendingModifications ++ modifications,
-              waitUntilQueryReflectsModifications = false,
-            )
-          )
-        }
-
         val queryReflectsModifications = async {
           await(entitySyncLogic.handleEntityModificationUpdate(modifications, localDatabase))
           await(localDatabase.addPendingModifications(modifications))
           (): Unit
         }
-        val completelyDone = async {
+        val savedLocally = async {
           await(queryReflectsModifications)
           await(localDatabase.save())
+        }
+        val serverResponded = async {
+          // Ensure `modifications` are recorded in `localDatabase.pendingModifications` before reading and
+          // sending them to the server.
+          await(queryReflectsModifications)
+          await(sendAndAckPendingModifications(localDatabase))
+        }
+        val completelyDone = async {
+          await(savedLocally)
           await(serverResponded)
         }
         PersistEntityModificationsResponse(
           queryReflectsModificationsFuture = queryReflectsModifications,
           completelyDoneFuture = completelyDone,
         )
+    }
+  }
+
+  override def retryPendingModifications(): Future[Unit] = {
+    futureLocalDatabase.option() match {
+      case None                => Future.successful((): Unit)
+      case Some(localDatabase) => sendAndAckPendingModifications(localDatabase)
     }
   }
 
@@ -172,13 +209,17 @@ final class HybridRemoteDatabaseProxy(futureLocalDatabase: FutureLocalDatabase)(
               console.log(s"  [permanent push client] ${modifications.size} remote modifications received")
               if (modifications.nonEmpty) {
                 await(entitySyncLogic.handleEntityModificationUpdate(modifications, localDatabase))
-                await(localDatabase.removePendingModifications(modifications))
+                await(localDatabase.removePendingModifications(modifications).map(_ => (): Unit))
                 await(
-                  localDatabase.setSingletonValue(NextUpdateTokenKey, modificationsWithToken.nextUpdateToken)
+                  localDatabase
+                    .setSingletonValue(NextUpdateTokenKey, modificationsWithToken.nextUpdateToken)
+                    .map(_ => (): Unit)
                 )
-                await(localDatabase.save())
               }
               await(maybeNewEntityModificationsListener(modifications))
+              if (modifications.nonEmpty) {
+                await(localDatabase.save())
+              }
             },
         )
         await(permanentPushClient.firstMessageWasProcessedFuture)
@@ -206,6 +247,43 @@ final class HybridRemoteDatabaseProxy(futureLocalDatabase: FutureLocalDatabase)(
     futureLocalDatabase.scheduleUpdateAtStart(db =>
       Future.successful(db.registerPendingModificationsListener(listener))
     )
+  }
+
+  override def registerPendingModificationsAcknowledgedListener(
+      listener: (Seq[EntityModification], Boolean) => Future[Unit]
+  ): Unit = {
+    pendingModificationsAcknowledgedListeners += listener
+  }
+
+  private def sendAndAckPendingModifications(localDatabase: LocalDatabase): Future[Unit] =
+    persistQueue.schedule {
+      async {
+        // Send all currently pending modifications in causal order. If an earlier call failed, this ensures
+        // modification A is still sent before modification B.
+        val pendingModifications = await(localDatabase.pendingModifications())
+        if (pendingModifications.nonEmpty) {
+          await(
+            apiClient.persistEntityModifications(
+              pendingModifications,
+              waitUntilQueryReflectsModifications = true,
+            )
+          )
+          // Clear acknowledged modifications immediately on HTTP 200 OK so eclipsed/deduplicated
+          // modifications that the server does not echo over the push socket can never wedge pending state.
+          await(localDatabase.removePendingModifications(pendingModifications).map(_ => (): Unit))
+          await(notifyPendingModificationsAcknowledged(pendingModifications, notifyListeners = true))
+          await(localDatabase.save())
+        }
+      }
+    }
+
+  private def notifyPendingModificationsAcknowledged(
+      modifications: Seq[EntityModification],
+      notifyListeners: Boolean,
+  ): Future[Unit] = {
+    Future
+      .sequence(pendingModificationsAcknowledgedListeners.toVector.map(_(modifications, notifyListeners)))
+      .map(_ => (): Unit)
   }
 }
 

@@ -10,6 +10,7 @@ import scala.collection.mutable
 import scala.concurrent.Future
 import scala.concurrent.Promise
 import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
+import scala.util.control.NonFatal
 
 /**
  * Abstract base class for any store that exposes a single listenable state and calculates the new value of the state
@@ -80,26 +81,44 @@ abstract class AsyncEntityDerivedStateStore[State](implicit entityAccess: JsEnti
     require(!stateUpdateInFlight, "A state update is already in flight. This is not supported.")
 
     stateUpdateInFlight = true
-    logFailure {
-      calculateState().map { calculatedState =>
-        stateUpdateInFlight = false
+    val stateFuture =
+      try {
+        calculateState()
+      } catch {
+        case NonFatal(t) =>
+          stateUpdateInFlight = false
+          Future.failed(t)
+      }
 
-        if (impactsState(pendingModifications, calculatedState)) {
-          // Relevant modifications were added since the start of calculation -> recalculate
-          pendingModifications = Seq()
-          if (stateUpdateListeners.nonEmpty) {
+    logFailure {
+      stateFuture
+        .map { calculatedState =>
+          stateUpdateInFlight = false
+
+          if (impactsState(pendingModifications, calculatedState)) {
+            // Relevant modifications were added since the start of calculation -> recalculate
+            pendingModifications = Seq()
+            if (stateUpdateListeners.nonEmpty) {
+              startStateUpdate()
+            }
+          } else {
+            pendingModifications = Seq()
+            stateIsStale = false
+            if (_state != Some(calculatedState)) {
+              _state = Some(calculatedState)
+              invokeStateUpdateListeners()
+            }
+            staleBecomesFalseListeners.foreach(_.onStateUpdate())
+          }
+        }
+        .recoverWith { case NonFatal(t) =>
+          stateUpdateInFlight = false
+          if (pendingModifications.nonEmpty && stateUpdateListeners.nonEmpty) {
+            pendingModifications = Seq()
             startStateUpdate()
           }
-        } else {
-          pendingModifications = Seq()
-          stateIsStale = false
-          if (_state != Some(calculatedState)) {
-            _state = Some(calculatedState)
-            invokeStateUpdateListeners()
-          }
-          staleBecomesFalseListeners.foreach(_.onStateUpdate())
+          Future.failed(t)
         }
-      }
     }
   }
 
@@ -118,8 +137,13 @@ abstract class AsyncEntityDerivedStateStore[State](implicit entityAccess: JsEnti
       if (modificationsCouldBeRelevant) {
         if (stateIsStale) {
           if (stateUpdateListeners.nonEmpty) {
-            require(stateUpdateInFlight, s"Expected stateUpdateInFlight = true")
-            pendingModifications = pendingModifications ++ modifications
+            if (stateUpdateInFlight) {
+              pendingModifications = pendingModifications ++ modifications
+            } else {
+              // A previous calculateState() attempt failed; retry now that new modifications arrived.
+              pendingModifications = Seq()
+              startStateUpdate()
+            }
           }
         } else {
           require(!stateUpdateInFlight, "stateUpdateInFlight is true but stateIsStale is false")

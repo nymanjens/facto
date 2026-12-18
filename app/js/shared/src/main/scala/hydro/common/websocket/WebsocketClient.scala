@@ -24,13 +24,27 @@ final class WebsocketClient[T](name: String, jsWebsocket: WebSocket)(implicit
     typeSpecificConversion.send(jsWebsocket, message)
   }
 
-  def close(): Unit = {
-    jsWebsocket.onclose = (e: CloseEvent) => {}
+  def close(): Unit = logExceptions {
+    WebsocketClient.neutralizeHandlers(jsWebsocket)
     jsWebsocket.close()
     WebsocketClient.logLine(name, "Closed WebSocket")
   }
 }
 object WebsocketClient {
+  final class Handle[T] private[WebsocketClient] (
+      val openFuture: Future[WebsocketClient[T]],
+      private val name: String,
+      private val jsWebsocket: WebSocket,
+      private val resultPromise: Promise[WebsocketClient[T]],
+  ) {
+    def close(): Unit = logExceptions {
+      neutralizeHandlers(jsWebsocket)
+      resultPromise.tryFailure(new RuntimeException("WebSocket was closed"))
+      jsWebsocket.close()
+      logLine(name, "Closed WebSocket")
+    }
+  }
+
   def open[T](
       name: String,
       websocketPath: String,
@@ -38,7 +52,24 @@ object WebsocketClient {
       onMessageReceived: T => Unit,
       onError: () => Unit = () => {},
       onClose: () => Unit = () => {},
-  )(implicit typeSpecificConversion: TypeSpecificConversion[T]): Future[WebsocketClient[T]] = {
+  )(implicit typeSpecificConversion: TypeSpecificConversion[T]): Future[WebsocketClient[T]] =
+    openHandle(
+      name = name,
+      websocketPath = websocketPath,
+      onOpen = onOpen,
+      onMessageReceived = onMessageReceived,
+      onError = onError,
+      onClose = onClose,
+    ).openFuture
+
+  def openHandle[T](
+      name: String,
+      websocketPath: String,
+      onOpen: () => Unit = () => {},
+      onMessageReceived: T => Unit,
+      onError: () => Unit = () => {},
+      onClose: () => Unit = () => {},
+  )(implicit typeSpecificConversion: TypeSpecificConversion[T]): Handle[T] = {
     require(!websocketPath.startsWith("/"))
 
     logLine(name, "Opening...")
@@ -53,9 +84,10 @@ object WebsocketClient {
       }
     jsWebsocket.onopen = (e: Event) =>
       logExceptions {
-        resultPromise.success(new WebsocketClient(name, jsWebsocket))
-        logLine(name, "Opened")
-        onOpen()
+        if (resultPromise.trySuccess(new WebsocketClient(name, jsWebsocket))) {
+          logLine(name, "Opened")
+          onOpen()
+        }
       }
     jsWebsocket.onerror = (e: Event) =>
       logExceptions {
@@ -74,7 +106,14 @@ object WebsocketClient {
         onClose()
       }
 
-    resultPromise.future
+    new Handle(resultPromise.future, name, jsWebsocket, resultPromise)
+  }
+
+  private def neutralizeHandlers(jsWebsocket: WebSocket): Unit = {
+    jsWebsocket.onopen = (_: Event) => {}
+    jsWebsocket.onmessage = (_: MessageEvent) => {}
+    jsWebsocket.onerror = (_: Event) => {}
+    jsWebsocket.onclose = (_: CloseEvent) => {}
   }
 
   private def logLine(name: String, line: String): Unit = console.log(s"  [$name] $line")

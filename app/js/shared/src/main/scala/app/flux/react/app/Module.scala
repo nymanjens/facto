@@ -12,6 +12,7 @@ import app.models.access.AppJsEntityAccess
 import app.models.accounting.config.Config
 import app.models.user.User
 import hydro.common.time.Clock
+import hydro.models.access.HydroPushSocketClientFactory
 import hydro.flux.action.Dispatcher
 import hydro.flux.stores.ApplicationIsOnlineStore
 import hydro.flux.stores.LocalDatabaseHasBeenLoadedStore
@@ -24,6 +25,7 @@ final class Module(implicit
     accountingConfig: Config,
     user: User,
     entityAccess: AppJsEntityAccess,
+    hydroPushSocketClientFactory: HydroPushSocketClientFactory,
     currencyValueManager: CurrencyValueManager,
     allEntriesStoreFactory: AllEntriesStoreFactory,
     cashFlowEntriesStoreFactory: CashFlowEntriesStoreFactory,

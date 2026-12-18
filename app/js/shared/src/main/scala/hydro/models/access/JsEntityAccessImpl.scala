@@ -4,10 +4,12 @@ import app.api.ScalaJsApiClient
 import hydro.models.modification.EntityModification
 import hydro.models.modification.EntityType
 import hydro.common.JsLoggingUtils.logExceptions
+import hydro.common.JsLoggingUtils.logFailure
 import hydro.common.Listenable
 import hydro.common.Listenable.WritableListenable
 import hydro.models.Entity
 import hydro.models.access.JsEntityAccess.Listener
+import org.scalajs.dom.console
 
 import scala.async.Async.async
 import scala.async.Async.await
@@ -15,6 +17,7 @@ import scala.collection.immutable.Seq
 import scala.collection.mutable
 import scala.concurrent.Future
 import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
+import scala.util.control.NonFatal
 
 class JsEntityAccessImpl()(implicit
     apiClient: ScalaJsApiClient,
@@ -28,6 +31,8 @@ class JsEntityAccessImpl()(implicit
   private var isCallingListeners: Boolean = false
   private val queryBlockingFutures: mutable.Buffer[Future[Unit]] = mutable.Buffer()
   private val _localDatabaseHasBeenLoaded: WritableListenable[Boolean] = WritableListenable(false)
+
+  remoteDatabaseProxy.registerPendingModificationsAcknowledgedListener(onPendingModificationsAcknowledged)
 
   // Attach events to local database loading
   async {
@@ -51,10 +56,7 @@ class JsEntityAccessImpl()(implicit
     // Optional: Try sending the existing pending modifications at application start, in the hope that the browser
     // is now online.
     if (existingPendingModifications.nonEmpty) {
-      apiClient.persistEntityModifications(
-        existingPendingModifications,
-        waitUntilQueryReflectsModifications = false,
-      )
+      logFailure(remoteDatabaseProxy.retryPendingModifications())
     }
 
     // TODO: Move to SharedWorker
@@ -62,10 +64,7 @@ class JsEntityAccessImpl()(implicit
     hydroPushSocketClientFactory.pushClientsAreOnline.registerListener { isOnline =>
       if (isOnline) {
         if (_pendingModifications.modifications.nonEmpty) {
-          apiClient.persistEntityModifications(
-            _pendingModifications.modifications,
-            waitUntilQueryReflectsModifications = false,
-          )
+          logFailure(remoteDatabaseProxy.retryPendingModifications())
         }
       }
     }
@@ -76,15 +75,11 @@ class JsEntityAccessImpl()(implicit
   override def newQuery[E <: Entity: EntityType](): DbResultSet.Async[E] = {
     DbResultSet.fromExecutor(new DbQueryExecutor.Async[E] {
       override def data(dbQuery: DbQuery[E]) = async {
-        if (queryBlockingFutures.nonEmpty) {
-          await(queryBlockingFutures.last)
-        }
+        await(awaitQueryBlockingFutures())
         await(remoteDatabaseProxy.queryExecutor[E]().data(dbQuery))
       }
       override def count(dbQuery: DbQuery[E]) = async {
-        if (queryBlockingFutures.nonEmpty) {
-          await(queryBlockingFutures.last)
-        }
+        await(awaitQueryBlockingFutures())
         await(remoteDatabaseProxy.queryExecutor[E]().count(dbQuery))
       }
     })
@@ -107,7 +102,7 @@ class JsEntityAccessImpl()(implicit
 
     val queryBlockingFuture = persistResponse.queryReflectsModificationsFuture
     queryBlockingFutures += queryBlockingFuture
-    queryBlockingFuture map { _ =>
+    queryBlockingFuture.andThen { case _ =>
       queryBlockingFutures -= queryBlockingFuture
     }
 
@@ -143,13 +138,43 @@ class JsEntityAccessImpl()(implicit
   }
 
   // **************** Private helper methods ****************//
+  private def onPendingModificationsAcknowledged(
+      modifications: Seq[EntityModification],
+      notifyListeners: Boolean,
+  ): Future[Unit] = {
+    val previouslyPending = _pendingModifications.modifications
+    _pendingModifications --= modifications
+    if (notifyListeners && _pendingModifications.modifications != previouslyPending) {
+      invokeListenersAsync(_.modificationsAddedOrPendingStateChanged(modifications))
+    } else {
+      Future.successful((): Unit)
+    }
+  }
+
+  private def awaitQueryBlockingFutures(): Future[Unit] = {
+    if (queryBlockingFutures.isEmpty) {
+      Future.successful((): Unit)
+    } else {
+      Future
+        .sequence(queryBlockingFutures.toVector.map(_.recover { case NonFatal(t) =>
+          console.log(s"  Ignoring failed query-blocking future while awaiting: $t")
+          t.printStackTrace()
+          (): Unit
+        }))
+        .map(_ => (): Unit)
+    }
+  }
+
   private def invokeListenersAsync(func: Listener => Unit): Future[Unit] = {
     Future {
       logExceptions {
         require(!isCallingListeners)
         isCallingListeners = true
-        listeners.foreach(func)
-        isCallingListeners = false
+        try {
+          listeners.foreach(func)
+        } finally {
+          isCallingListeners = false
+        }
       }
     }
   }

@@ -37,6 +37,9 @@ trait ScalaJsApiClient {
 
 object ScalaJsApiClient {
 
+  final class UnauthorizedException(message: String = "Session expired or unauthorized (HTTP 401)")
+      extends RuntimeException(message)
+
   final class Impl extends ScalaJsApiClient {
 
     override def getInitialData() = {
@@ -79,16 +82,36 @@ object ScalaJsApiClient {
       WebsocketAutowireClient[ScalaJsApi].storeFileAndReturnHash(TypedArrayBuffer.wrap(bytes)).call()
     }
 
+    private val requestTimeoutMillis = 30000
+
+    private def handleAjaxResponse(future: Future[dom.XMLHttpRequest]): Future[ByteBuffer] = {
+      future
+        .map { r =>
+          val contentType = Option(r.getResponseHeader("Content-Type")).getOrElse("")
+          if (contentType.toLowerCase.startsWith("text/html")) {
+            throw new UnauthorizedException(
+              s"Received HTML response instead of binary API payload (status=${r.status})"
+            )
+          }
+          TypedArrayBuffer.wrap(r.response.asInstanceOf[ArrayBuffer])
+        }
+        .recoverWith {
+          case e: dom.ext.AjaxException if e.xhr.status == 401 =>
+            Future.failed(new UnauthorizedException())
+        }
+    }
+
     private object HttpPostAutowireClient extends autowire.Client[ByteBuffer, Pickler, Pickler] {
       override def doCall(req: Request): Future[ByteBuffer] = {
-        dom.ext.Ajax
-          .post(
+        handleAjaxResponse(
+          dom.ext.Ajax.post(
             url = "/scalajsapi/" + req.path.last,
             data = Pickle.intoBytes(req.args),
+            timeout = requestTimeoutMillis,
             responseType = "arraybuffer",
             headers = Map("Content-Type" -> "application/octet-stream"),
           )
-          .map(r => TypedArrayBuffer.wrap(r.response.asInstanceOf[ArrayBuffer]))
+        )
       }
 
       override def read[Result: Pickler](p: ByteBuffer) = Unpickle[Result].fromBytes(p)
@@ -98,13 +121,14 @@ object ScalaJsApiClient {
     private object HttpGetAutowireClient extends autowire.Client[ByteBuffer, Pickler, Pickler] {
       override def doCall(req: Request): Future[ByteBuffer] = {
         require(req.args.isEmpty)
-        dom.ext.Ajax
-          .get(
+        handleAjaxResponse(
+          dom.ext.Ajax.get(
             url = "/scalajsapi/" + req.path.last,
+            timeout = requestTimeoutMillis,
             responseType = "arraybuffer",
             headers = Map("Content-Type" -> "application/octet-stream"),
           )
-          .map(r => TypedArrayBuffer.wrap(r.response.asInstanceOf[ArrayBuffer]))
+        )
       }
 
       override def read[Result: Pickler](p: ByteBuffer) = Unpickle[Result].fromBytes(p)
