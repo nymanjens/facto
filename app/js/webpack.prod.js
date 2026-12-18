@@ -9,6 +9,9 @@ module.exports = Object.assign(
     node: {
       fs: "empty",
     },
+    resolve: Object.assign({}, scalajsConfig.resolve, {
+      symlinks: false,
+    }),
     plugins: [
       new UglifyJsPlugin(),
       new webpack.DefinePlugin({
