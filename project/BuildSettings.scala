@@ -102,7 +102,6 @@ object BuildSettings {
     "lokijs" -> "1.5.12",
     "react" -> "16.14.0",
     "react-dom" -> "16.14.0",
-    "react-tag-input" -> "4.9.1",
     "react-autosuggest" -> "10.1.0",
     "recharts" -> "1.8.5",
     "mousetrap" -> "^1.6.2",
