@@ -74,30 +74,14 @@ private[app] final class Menu(implicit
     )
   }
   private def configureAdditionalKeyboardShortcuts()(implicit router: RouterContext): Unit = {
-    def bind(shortcut: String, runnable: () => Unit): Unit = {
-      Mousetrap.bind(
-        shortcut,
-        e => {
-          e.preventDefault()
-          runnable()
-        },
-      )
-    }
-    def bindGlobal(shortcut: String, runnable: () => Unit): Unit = {
-      Mousetrap.bindGlobal(
-        shortcut,
-        e => {
-          e.preventDefault()
-          runnable()
-        },
-      )
-    }
-
-    bindGlobal(
+    Mousetrap.bindGlobal(
       "escape",
-      () => {
+      e => {
         router.currentPage match {
-          case page: AppPages.PopupEditorPage => router.setPage(page.parentPage)
+          case page: AppPages.PopupEditorPage =>
+            e.preventDefault()
+            router.setPage(page.parentPage)
+          case _ =>
         }
       },
     )
