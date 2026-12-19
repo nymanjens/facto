@@ -586,12 +586,14 @@ final class TransactionGroupForm(implicit
             Bootstrap.FormGroup(
               Bootstrap.Col(sm = 10, smOffset = 2)(
                 Bootstrap.Button(tpe = "submit")(
+                  ^.disabled := state.attachmentsPendingUpload.nonEmpty,
                   ^.onClick ==> onSubmit(redirectOnSuccess = true),
                   i18n("app.submit"),
                 ),
                 " ",
                 <<.ifThen(props.operationMeta == OperationMeta.AddNew) {
                   Bootstrap.Button()(
+                    ^.disabled := state.attachmentsPendingUpload.nonEmpty,
                     ^.onClick ==> onSubmit(redirectOnSuccess = false),
                     i18n("app.submit-and-create"),
                   )
@@ -664,13 +666,20 @@ final class TransactionGroupForm(implicit
             val result = fileReader.result.asInstanceOf[ArrayBuffer]
             attachmentStore.storeFileAndReturnHash(result).onComplete {
               case Success(hash) =>
-                $.modState(state =>
+                $.modState { state =>
+                  val remainingPending = state.attachmentsPendingUpload.filter(_ != attachmentPendingUpload)
+                  val clearedError =
+                    if (
+                      remainingPending.isEmpty &&
+                      state.globalErrorMessage.contains(i18n("app.error.attachmentsStillUploading"))
+                    ) None
+                    else state.globalErrorMessage
                   state.copy(
-                    attachmentsPendingUpload =
-                      state.attachmentsPendingUpload.filter(_ != attachmentPendingUpload),
+                    attachmentsPendingUpload = remainingPending,
                     attachments = state.attachments :+ attachmentPendingUpload.toAttachment(hash),
+                    globalErrorMessage = clearedError,
                   )
-                ).runNow()
+                }.runNow()
 
               case Failure(exception) =>
                 exception.printStackTrace()
@@ -773,7 +782,14 @@ final class TransactionGroupForm(implicit
               None
             }
           }
-          invalidMoneyReservoirsError orElse noFutureForeignTransactionsError
+          def attachmentsUploadingError: Option[String] = {
+            if (state.attachmentsPendingUpload.nonEmpty) {
+              Some(i18n("app.error.attachmentsStillUploading"))
+            } else {
+              None
+            }
+          }
+          attachmentsUploadingError orElse invalidMoneyReservoirsError orElse noFutureForeignTransactionsError
         }
 
         def submitValid(datas: Seq[transactionPanel.Data], state: State) = {

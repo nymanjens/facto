@@ -78,6 +78,7 @@ app.error.noReservoir.atLeast2=To be able to use the N/A money reservoir, there 
 app.error.noReservoir.zeroSum=To be able to use the N/A money reservoir, the total flow of this group must sum to 0
 app.error.noReservoir.notAllTheSame=The N/A money reservoir can be selected for either all transactions or no transactions
 app.error.foreignReservoirInFuture=There is a "date payed" field defined in the future for a foreign currency
+app.error.attachmentsStillUploading=Please wait until all attachments have finished uploading
 app.error.duplicateTransactionGroup=There already exists a transaction that is exactly the same. If this is intended, you can bypass this check by adding something unique to "More info".
 
 app.user-profile=User Profile
