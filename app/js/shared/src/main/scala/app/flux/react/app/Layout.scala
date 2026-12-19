@@ -38,6 +38,7 @@ final class Layout(implicit
                 "Shift + Alt + F" -> "Search",
               ),
               "General" -> Seq(
+                "Esc" -> "Close popup editor",
                 "Shift + Alt + /" -> "Show this help",
               ),
             )
