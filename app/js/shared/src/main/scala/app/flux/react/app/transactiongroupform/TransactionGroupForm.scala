@@ -456,40 +456,42 @@ final class TransactionGroupForm(implicit
           ^.key := "main-form",
           ^.encType := "multipart/form-data",
           Bootstrap.Row(
-            <.div(
-              ^.className := "transaction-group-form",
-              (for ((panelIndex, i) <- state.panelIndices.zipWithIndex) yield {
-                val firstPanel = panelIndex == state.panelIndices.head
-                val lastPanel = panelIndex == state.panelIndices.last
-                val transactionPartial = props.groupPartial.transactions match {
-                  case transactions if panelIndex < transactions.size =>
-                    transactions.apply(panelIndex)
-                  case _ => Transaction.Partial.empty
-                }
-                transactionPanel(
-                  key = panelIndex,
-                  ref = panelRef(panelIndex),
-                  title = i18n("app.transaction") + " " + (i + 1),
-                  defaultValues = transactionPartial,
-                  forceFlowValue = if (lastPanel && state.totalFlowRestriction.userSetsTotal) {
-                    Some(state.totalFlow - state.totalFlowExceptLast)
-                  } else {
-                    None
-                  },
-                  fractionToShow = ifThenOption(
-                    state.panelIndices.size >= 2 && !state.foreignCurrency.isDefined && !state.totalFlow.isZero
-                  ) {
-                    state.flowFractions(i)
-                  },
-                  showErrorMessages = state.showErrorMessages,
-                  defaultPanel =
-                    if (firstPanel) None else Some(panelRef(panelIndex = state.panelIndices.head)()),
-                  focusOnMount = firstPanel,
-                  closeButtonCallback = if (firstPanel) None else Some(removeTransactionPanel(panelIndex)),
-                  onFormChange = this.onFormChange _,
-                )
-              }).toVdomArray,
-              addTransactionPanel(onClick = addTransactionPanelCallback),
+            Bootstrap.Col(lg = 12)(
+              <.div(
+                ^.className := "transaction-panels-grid",
+                (for ((panelIndex, i) <- state.panelIndices.zipWithIndex) yield {
+                  val firstPanel = panelIndex == state.panelIndices.head
+                  val lastPanel = panelIndex == state.panelIndices.last
+                  val transactionPartial = props.groupPartial.transactions match {
+                    case transactions if panelIndex < transactions.size =>
+                      transactions.apply(panelIndex)
+                    case _ => Transaction.Partial.empty
+                  }
+                  transactionPanel(
+                    key = panelIndex,
+                    ref = panelRef(panelIndex),
+                    title = i18n("app.transaction") + " " + (i + 1),
+                    defaultValues = transactionPartial,
+                    forceFlowValue = if (lastPanel && state.totalFlowRestriction.userSetsTotal) {
+                      Some(state.totalFlow - state.totalFlowExceptLast)
+                    } else {
+                      None
+                    },
+                    fractionToShow = ifThenOption(
+                      state.panelIndices.size >= 2 && !state.foreignCurrency.isDefined && !state.totalFlow.isZero
+                    ) {
+                      state.flowFractions(i)
+                    },
+                    showErrorMessages = state.showErrorMessages,
+                    defaultPanel =
+                      if (firstPanel) None else Some(panelRef(panelIndex = state.panelIndices.head)()),
+                    focusOnMount = firstPanel,
+                    closeButtonCallback = if (firstPanel) None else Some(removeTransactionPanel(panelIndex)),
+                    onFormChange = this.onFormChange _,
+                  )
+                }).toVdomArray,
+                addTransactionPanel(onClick = addTransactionPanelCallback),
+              )
             ),
             Bootstrap.FormGroup(
               Bootstrap.Col(sm = 10, smOffset = 2)(
