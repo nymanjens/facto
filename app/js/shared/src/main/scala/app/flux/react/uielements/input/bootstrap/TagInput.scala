@@ -128,7 +128,7 @@ object TagInput {
             delimiters = Seq(KeyCode.Enter, KeyCode.Tab, KeyCode.Space, /* comma */ 188, /* dot */ 190),
             minQueryLength = 1,
             classNames = Map(
-              "tags" -> props.inputClasses.mkString(" "),
+              "tag" -> props.inputClasses.mkString(" "),
               "tagInputField" -> ("form-control" +: props.inputClasses).mkString(" "),
             ),
           ),

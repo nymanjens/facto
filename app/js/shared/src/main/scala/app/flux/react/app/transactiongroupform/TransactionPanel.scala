@@ -104,6 +104,8 @@ private[transactiongroupform] final class TransactionPanel(implicit
             .map(state => $.modState(_.copy(allTags = state.tagToTransactionIds.keySet.toVector)).runNow())
         }
       )
+      .componentDidMount($ => $.backend.didMount())
+      .componentWillUnmount($ => $.backend.willUnmount())
       .build
   }
 
@@ -113,6 +115,8 @@ private[transactiongroupform] final class TransactionPanel(implicit
       ref: Reference,
       title: String,
       defaultValues: Transaction.Partial,
+      originalTransaction: Option[Transaction] = None,
+      isNewInEditMode: Boolean = false,
       forceFlowValue: Option[ReferenceMoney],
       fractionToShow: Option[Double],
       showErrorMessages: Boolean,
@@ -128,6 +132,8 @@ private[transactiongroupform] final class TransactionPanel(implicit
     val props = Props(
       title = title,
       defaultValues = defaultValues,
+      originalTransaction = originalTransaction,
+      isNewInEditMode = isNewInEditMode,
       forceFlowValue = forceFlowValue,
       fractionToShow = fractionToShow,
       showErrorMessages = showErrorMessages,
@@ -246,6 +252,8 @@ private[transactiongroupform] final class TransactionPanel(implicit
   private case class Props(
       title: String,
       defaultValues: Transaction.Partial,
+      originalTransaction: Option[Transaction],
+      isNewInEditMode: Boolean,
       forceFlowValue: Option[ReferenceMoney],
       fractionToShow: Option[Double],
       showErrorMessages: Boolean,
@@ -260,6 +268,8 @@ private[transactiongroupform] final class TransactionPanel(implicit
 
   private class Backend(val $ : BackendScope[Props, State]) {
 
+    private var isMounted: Boolean = false
+
     val transactionDateRef = dateMappedInput.ref()
     val consumedDateRef = dateMappedInput.ref()
     val rawTransactionDateRef = dateMappedInput.delegateRef(transactionDateRef)
@@ -273,9 +283,29 @@ private[transactiongroupform] final class TransactionPanel(implicit
     val detailDescriptionRef = TextAreaInput.ref()
     val tagsRef = tagsInputWithDefault.ref()
 
+    def didMount(): Callback = LogExceptionsCallback {
+      isMounted = true
+    }
+
+    def willUnmount(): Callback = LogExceptionsCallback {
+      isMounted = false
+    }
+
+    private def changedInputClasses(isChanged: Transaction => Boolean)(implicit props: Props): Seq[String] = {
+      if (isMounted && props.originalTransaction.exists(isChanged)) {
+        Seq("value-has-changed")
+      } else {
+        Seq()
+      }
+    }
+
     def render(props: Props, state: State) = logExceptions {
+      implicit val implicitProps: Props = props
       <.div(
-        ^.className := "transaction-panel-cell",
+        ^.className := (
+          if (props.isNewInEditMode) "transaction-panel-cell transaction-panel-added"
+          else "transaction-panel-cell"
+        ),
         Bootstrap.Panel()(
           Bootstrap.PanelHeading(
             <.span(props.title),
@@ -337,7 +367,9 @@ private[transactiongroupform] final class TransactionPanel(implicit
                   required = true,
                   showErrorMessage = props.showErrorMessages,
                   additionalValidator = mappedExtraProps.additionalValidator,
-                  inputClasses = extraProps.inputClasses,
+                  inputClasses = extraProps.inputClasses ++ changedInputClasses(orig =>
+                    transactionDateRef().value != Some(orig.transactionDate)
+                  ),
                   focusOnMount = props.focusOnMount,
                   autoComplete = false,
                   arrowHandler = new TextInput.ArrowHandler.DateHandler,
@@ -381,7 +413,9 @@ private[transactiongroupform] final class TransactionPanel(implicit
                   required = true,
                   showErrorMessage = props.showErrorMessages,
                   additionalValidator = mappedExtraProps.additionalValidator,
-                  inputClasses = extraProps.inputClasses,
+                  inputClasses = extraProps.inputClasses ++ changedInputClasses(orig =>
+                    consumedDateRef().value != Some(orig.consumedDate)
+                  ),
                   autoComplete = false,
                   arrowHandler = new TextInput.ArrowHandler.DateHandler,
                   onBlurCanonicalize = value => DateStringConversions.stringToDate(value.trim).map(_.toString),
@@ -413,7 +447,9 @@ private[transactiongroupform] final class TransactionPanel(implicit
                 name = "payed-with-to",
                 label = i18n("app.payed-with-to"),
                 defaultValue = state.moneyReservoir,
-                inputClasses = extraProps.inputClasses,
+                inputClasses = extraProps.inputClasses ++ changedInputClasses(orig =>
+                  moneyReservoirRef().value != Some(orig.moneyReservoir)
+                ),
                 options = selectableReservoirs(state.moneyReservoir),
                 valueToId = _.code,
                 valueToName = _.name,
@@ -438,7 +474,9 @@ private[transactiongroupform] final class TransactionPanel(implicit
                   name = "beneficiary",
                   label = i18n("app.beneficiary"),
                   defaultValue = state.beneficiaryAccount,
-                  inputClasses = extraProps.inputClasses,
+                  inputClasses = extraProps.inputClasses ++ changedInputClasses(orig =>
+                    beneficiaryAccountRef().value != Some(orig.beneficiary)
+                  ),
                   options = accountingConfig.personallySortedAccounts,
                   valueToId = _.code,
                   valueToName = _.longName,
@@ -465,7 +503,9 @@ private[transactiongroupform] final class TransactionPanel(implicit
                 defaultValue = props.defaultValues.category.filter(
                   state.beneficiaryAccount.categories.contains
                 ) getOrElse state.beneficiaryAccount.categories.head,
-                inputClasses = extraProps.inputClasses,
+                inputClasses = extraProps.inputClasses ++ changedInputClasses(orig =>
+                  categoryRef().value != Some(orig.category)
+                ),
                 options = state.beneficiaryAccount.categories,
                 valueToId = _.code,
                 valueToName = category =>
@@ -492,7 +532,9 @@ private[transactiongroupform] final class TransactionPanel(implicit
                 defaultValue = props.defaultValues.description,
                 required = true,
                 showErrorMessage = props.showErrorMessages,
-                inputClasses = extraProps.inputClasses,
+                inputClasses = extraProps.inputClasses ++ changedInputClasses(orig =>
+                  descriptionRef().value != Some(orig.description)
+                ),
                 suggestions = state.descriptionSuggestions,
                 onSuggestionsFetchRequested = value =>
                   $.modState(_.copy(descriptionSuggestions = getDescriptionSuggestions(value)))
@@ -509,6 +551,10 @@ private[transactiongroupform] final class TransactionPanel(implicit
               defaultValue = props.defaultValues.flowInCents,
               required = true,
               showErrorMessage = props.showErrorMessages,
+              inputClasses = changedInputClasses(orig =>
+                if (orig.flowInCents == 0) flowRef().value.isDefined
+                else flowRef().value != Some(orig.flowInCents)
+              ),
               forceValue = props.forceFlowValue.map(
                 _.withDate(state.transactionDate)
                   .exchangedForCurrency(state.moneyReservoir.currency)
@@ -539,6 +585,8 @@ private[transactiongroupform] final class TransactionPanel(implicit
               label = i18n("app.more-info"),
               defaultValue = props.defaultValues.detailDescription,
               showErrorMessage = props.showErrorMessages,
+              inputClasses =
+                changedInputClasses(orig => detailDescriptionRef().value != Some(orig.detailDescription)),
               listener = AnythingChangedListener,
             ),
             tagsInputWithDefault.forOption(
@@ -560,7 +608,8 @@ private[transactiongroupform] final class TransactionPanel(implicit
                 showErrorMessage = props.showErrorMessages,
                 additionalValidator = _.forall(Tags.isValidTag),
                 defaultValue = props.defaultValues.tags,
-                inputClasses = extraProps.inputClasses,
+                inputClasses =
+                  extraProps.inputClasses ++ changedInputClasses(orig => tagsRef().value != Some(orig.tags)),
                 listener = AnythingChangedListener,
               )
             },
@@ -632,7 +681,9 @@ private[transactiongroupform] final class TransactionPanel(implicit
         // Schedule in future because querying the values of TransactionPanel.Proxy would yield
         // outdated values at the moment.
         anythingChangedQueue.execute {
-          $.props.runNow().onFormChange()
+          if (isMounted) {
+            $.props.runNow().onFormChange()
+          }
         }
 
         updateAllDescriptionSuggestionsForCategory()

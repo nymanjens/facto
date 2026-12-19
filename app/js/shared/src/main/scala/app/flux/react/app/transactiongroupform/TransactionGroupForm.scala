@@ -477,13 +477,29 @@ final class TransactionGroupForm(implicit
           )
         },
         <<.ifThen(state.attachments.nonEmpty || state.attachmentsPendingUpload.nonEmpty) {
+          val originalAttachments = props.operationMeta match {
+            case OperationMeta.Edit(_, originalTransactions) =>
+              Some(originalTransactions.flatMap(_.attachments).toSet)
+            case OperationMeta.AddNew => None
+          }
           <.div(
             ^.className := "attachments", {
-              for (attachment <- state.attachments)
-                yield attachmentDiv(attachment.filename, attachment.fileSizeBytes, attachment)
+              for (attachment <- state.attachments) yield {
+                val isNewInEditMode = originalAttachments.exists(!_.contains(attachment))
+                attachmentDiv(
+                  attachment.filename,
+                  attachment.fileSizeBytes,
+                  attachment,
+                  highlightChanged = isNewInEditMode,
+                )
+              }
             }.toVdomArray, {
               for (attachment <- state.attachmentsPendingUpload)
-                yield attachmentDiv(attachment.filename, attachment.fileSizeBytes)
+                yield attachmentDiv(
+                  attachment.filename,
+                  attachment.fileSizeBytes,
+                  highlightChanged = originalAttachments.isDefined,
+                )
             }.toVdomArray,
           )
         },
@@ -502,11 +518,20 @@ final class TransactionGroupForm(implicit
                       transactions.apply(panelIndex)
                     case _ => Transaction.Partial.empty
                   }
+                  val originalTransaction = props.operationMeta match {
+                    case OperationMeta.Edit(_, transactions) if panelIndex < transactions.size =>
+                      Some(transactions(panelIndex))
+                    case _ => None
+                  }
+                  val isNewInEditMode =
+                    props.operationMeta.isInstanceOf[OperationMeta.Edit] && originalTransaction.isEmpty
                   transactionPanel(
                     key = panelIndex,
                     ref = panelRef(panelIndex),
                     title = i18n("app.transaction") + " " + (i + 1),
                     defaultValues = transactionPartial,
+                    originalTransaction = originalTransaction,
+                    isNewInEditMode = isNewInEditMode,
                     forceFlowValue = if (lastPanel && state.totalFlowRestriction.userSetsTotal) {
                       Some(state.totalFlow - state.totalFlowExceptLast)
                     } else {
@@ -557,10 +582,11 @@ final class TransactionGroupForm(implicit
         filename: String,
         fileSizeBytes: Int,
         attachment: Attachment = null,
+        highlightChanged: Boolean = false,
     ): VdomTag = {
       <.div(
         ^.key := s"$filename/$fileSizeBytes/${Option(attachment).hashCode()}",
-        ^.className := "attachment",
+        ^.className := (if (highlightChanged) "attachment value-has-changed" else "attachment"),
         (if (attachment == null) {
            EmptyVdom
          } else {
