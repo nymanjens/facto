@@ -306,36 +306,39 @@ private[transactiongroupform] final class TransactionPanel(implicit
           delegateRefFactory = stringInputWithDefault.ref _,
           listener = AnythingChangedListener,
         ) { mappedExtraProps =>
-          stringInputWithDefault(
-            ref = mappedExtraProps.ref,
-            defaultValueProxy = rawTransactionDateRef(),
-            delegateRefFactory = stringInputWithDefault.ref _,
-          ) { extraProps1 =>
-            stringInputWithDefault.forOption(
-              ref = extraProps1.ref,
-              defaultSource = props.defaultPanel.map(proxy =>
+          val consumedDateDefaultSources =
+            props.defaultPanel
+              .map(proxy =>
                 stringInputWithDefault.DefaultSource(
-                  key = proxy.key,
+                  key = ("default-panel-consumed-date", proxy.key),
                   proxyFactory = () => proxy.rawConsumedDate,
                 )
-              ),
-              startWithDefault = props.defaultValues.isEmpty,
-              delegateRefFactory = TextInput.ref _,
-            ) { extraProps2 =>
-              TextInput(
-                ref = extraProps2.ref,
-                name = "date-consumed",
-                label = i18n("app.date-consumed"),
-                defaultValue = mappedExtraProps.defaultValue,
-                required = true,
-                showErrorMessage = props.showErrorMessages,
-                additionalValidator = mappedExtraProps.additionalValidator,
-                inputClasses = extraProps1.inputClasses ++ extraProps2.inputClasses,
-                autoComplete = false,
-                arrowHandler = new TextInput.ArrowHandler.DateHandler,
-                onBlurCanonicalize = value => DateStringConversions.stringToDate(value.trim).map(_.toString),
               )
-            }
+              .toVector :+
+              stringInputWithDefault.DefaultSource(
+                key = "own-transaction-date",
+                proxyFactory = () => rawTransactionDateRef(),
+              )
+
+          stringInputWithDefault.forSources(
+            ref = mappedExtraProps.ref,
+            defaultSources = consumedDateDefaultSources,
+            startWithDefault = props.defaultPanel.isDefined && props.defaultValues.isEmpty,
+            delegateRefFactory = TextInput.ref _,
+          ) { extraProps =>
+            TextInput(
+              ref = extraProps.ref,
+              name = "date-consumed",
+              label = i18n("app.date-consumed"),
+              defaultValue = mappedExtraProps.defaultValue,
+              required = true,
+              showErrorMessage = props.showErrorMessages,
+              additionalValidator = mappedExtraProps.additionalValidator,
+              inputClasses = extraProps.inputClasses,
+              autoComplete = false,
+              arrowHandler = new TextInput.ArrowHandler.DateHandler,
+              onBlurCanonicalize = value => DateStringConversions.stringToDate(value.trim).map(_.toString),
+            )
           }
         },
         <<.ifThen(props.defaultValues.issuer.isDefined && props.defaultValues.issuer.get != user) {
