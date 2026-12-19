@@ -382,8 +382,7 @@ private[transactiongroupform] final class TransactionPanel(implicit
             },
             dateMappedInput(
               ref = consumedDateRef,
-              defaultValue =
-                props.defaultValues.consumedDate getOrElse LocalDateTimes.toStartOfDay(clock.now),
+              defaultValue = props.defaultValues.consumedDate getOrElse state.transactionDate,
               valueTransformer = new StringToLocalDateTime,
               delegateRefFactory = stringInputWithDefault.ref _,
               listener = AnythingChangedListener,
