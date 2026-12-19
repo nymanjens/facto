@@ -2,6 +2,7 @@ package app.flux.react.app.transactiongroupform
 
 import java.time.Month.MARCH
 
+import app.common.money.Currency
 import app.common.testing.TestModule
 import app.common.testing.TestObjects._
 import app.flux.router.AppPages
@@ -10,17 +11,23 @@ import app.flux.stores.entries.factories.LiquidationEntriesStoreFactory
 import app.flux.stores.entries.factories.TagsStoreFactory
 import app.models.accounting.Transaction
 import app.models.accounting.TransactionGroup
+import app.models.money.JsCurrencyValueManager
 import hydro.common.testing.FakeRouterContext
+import hydro.common.time.JavaTimeImplicits._
+import hydro.common.time.LocalDateTime
 import hydro.common.time.LocalDateTimes.createDateTime
 import japgolly.scalajs.react.test.Simulate
 import japgolly.scalajs.react.vdom.VdomElement
 import org.scalajs.dom
 import org.scalajs.dom.raw.HTMLButtonElement
 import org.scalajs.dom.raw.HTMLInputElement
+import org.scalajs.dom.raw.HTMLOptionElement
+import org.scalajs.dom.raw.HTMLSelectElement
 import utest._
 
 import scala.async.Async.async
 import scala.async.Async.await
+import scala.collection.SortedMap
 import scala.collection.immutable.Seq
 import scala.concurrent.Future
 import scala.concurrent.Promise
@@ -370,6 +377,138 @@ object TransactionGroupFormTest extends TestSuite {
         }
       }
     }
+
+    "Bug fixes" - {
+      "Loads description autocomplete suggestions on initial mount without editing other fields" - {
+        val harness = new TestHarness()
+        val pastTx = createTransaction(
+          id = 701L,
+          groupId = 700L,
+          reservoir = testReservoirCashA,
+          beneficiary = testAccountA,
+          category = testCategoryA,
+          description = "Supermarket weekly run",
+          flow = -42.0,
+        )
+        harness.testModule.fakeEntityAccess.addRemotelyAddedEntities(Seq(pastTx))
+
+        harness.withMounted(harness.form.forCreate(harness.router)) { mounted =>
+          async {
+            await(waitTick())
+            await(waitTick())
+
+            val descInput = mounted.inputElement(mounted.panel(0), "description")
+            Simulate.focus(descInput)
+            mounted.setInputValue(mounted.panel(0), "description", "Super")
+            await(waitTick())
+
+            mounted.suggestionTexts(mounted.panel(0)) ==> Seq("Supermarket weekly run")
+          }
+        }
+      }
+
+      "Keeps original hidden money reservoir selectable after switching away in edit mode" - {
+        val harness = new TestHarness()
+        val group = TransactionGroup(createdDate = testDate, idOption = Some(710L))
+        val tx = createTransaction(
+          id = 711L,
+          groupId = group.id,
+          reservoir = testReservoirHidden,
+          beneficiary = testAccountA,
+          category = testCategoryA,
+          description = "Old hidden reservoir tx",
+          flow = -12.0,
+        )
+        harness.testModule.fakeEntityAccess.addRemotelyAddedEntities(Seq(testUserA))
+        harness.testModule.fakeEntityAccess.addRemotelyAddedEntities(Seq(group))
+        harness.testModule.fakeEntityAccess.addRemotelyAddedEntities(Seq(tx))
+
+        harness.withMounted(harness.form.forEdit(group.id, harness.router)) { mounted =>
+          async {
+            await(waitTick())
+            await(waitTick())
+
+            mounted
+              .selectOptionValues(mounted.panel(0), "payed-with-to")
+              .contains(testReservoirHidden.code) ==> true
+
+            // Switch to a non-hidden reservoir
+            mounted.setSelectValue(mounted.panel(0), "payed-with-to", testReservoirCashA.code)
+            await(waitTick())
+
+            // Original hidden reservoir must still be selectable
+            mounted
+              .selectOptionValues(mounted.panel(0), "payed-with-to")
+              .contains(testReservoirHidden.code) ==> true
+          }
+        }
+      }
+
+      "Uses transaction date instead of clock.now for TotalFlowInput foreign currency conversion" - {
+        val historicalDate = createDateTime(2020, MARCH, 10)
+        val currentDate = createDateTime(2026, MARCH, 15)
+        val harness = new TestHarness(
+          initialRatioReferenceToForeignCurrency = Map(
+            Currency.Gbp -> SortedMap(
+              historicalDate -> 2.0,
+              currentDate -> 0.5,
+            )
+          )
+        )
+        harness.testModule.fakeClock.setNow(currentDate)
+
+        val partial = TransactionGroup.Partial(
+          Seq(
+            Transaction.Partial.from(
+              beneficiary = testAccountA,
+              moneyReservoir = testReservoirCashGbp,
+              category = testCategoryA,
+              description = "Historical GBP tx",
+              flowInCents = 1000, // 10.00 GBP at rate 2.0 = 20.00 EUR
+              transactionDate = historicalDate,
+              consumedDate = historicalDate,
+            )
+          )
+        )
+
+        harness.withMounted(harness.form.forCreate(partial, harness.router)) { mounted =>
+          async {
+            await(waitTick())
+
+            // TotalFlowInput converts 20.00 EUR back to GBP using historicalDate (rate 2.0 => 10.00 GBP),
+            // NOT currentDate (rate 0.5 => 40.00 GBP).
+            mounted.totalFlowForeignAddonText.contains("10.00") ==> true
+          }
+        }
+      }
+
+      "Defaults consumedDate to transactionDate when partial omits consumedDate" - {
+        val harness = new TestHarness()
+        val txDate = createDateTime(2025, MARCH, 5)
+        harness.testModule.fakeClock.setNow(createDateTime(2026, MARCH, 15))
+
+        val partial = TransactionGroup.Partial(
+          Seq(
+            Transaction.Partial.from(
+              beneficiary = testAccountA,
+              moneyReservoir = testReservoirCashA,
+              category = testCategoryA,
+              description = "Preloaded tx",
+              transactionDate = txDate,
+            )
+          )
+        )
+
+        harness.withMounted(harness.form.forCreate(partial, harness.router)) { mounted =>
+          async {
+            await(waitTick())
+
+            mounted.inputValue(mounted.panel(0), "transaction-date") ==> "2025-03-05"
+            mounted.inputValue(mounted.panel(0), "date-consumed") ==> "2025-03-05"
+          }
+        }
+      }
+    }
   }
 
   private def confirmEscapeWith(returnValue: Boolean): ConfirmResult = {
@@ -419,8 +558,14 @@ object TransactionGroupFormTest extends TestSuite {
     promise.future
   }
 
-  private final class TestHarness {
-    val testModule = new TestModule()
+  private final class TestHarness(
+      initialRatioReferenceToForeignCurrency: Map[Currency, SortedMap[LocalDateTime, Double]] = Map()
+  ) {
+    val testModule: TestModule = new TestModule() {
+      override implicit lazy val currencyValueManager: JsCurrencyValueManager = new JsCurrencyValueManager(
+        initialRatioReferenceToForeignCurrency = initialRatioReferenceToForeignCurrency
+      )
+    }
     import testModule._
 
     implicit private lazy val tagsStoreFactory: TagsStoreFactory = new TagsStoreFactory
@@ -506,6 +651,33 @@ object TransactionGroupFormTest extends TestSuite {
     def setInputValue(panelEl: dom.raw.Element, name: String, value: String): Unit = {
       val input = inputElement(panelEl, name)
       Simulate.change(input, js.Dynamic.literal(target = js.Dynamic.literal(value = value)))
+    }
+
+    def selectElement(panelEl: dom.raw.Element, name: String): HTMLSelectElement = {
+      val el = panelEl.querySelector(s"""select[name="$name"]""")
+      require(el != null, s"Select $name not found")
+      el.asInstanceOf[HTMLSelectElement]
+    }
+
+    def selectOptionValues(panelEl: dom.raw.Element, name: String): Seq[String] = {
+      val options = selectElement(panelEl, name).querySelectorAll("option")
+      (0 until options.length).map(i => options(i).asInstanceOf[HTMLOptionElement].value)
+    }
+
+    def setSelectValue(panelEl: dom.raw.Element, name: String, value: String): Unit = {
+      val select = selectElement(panelEl, name)
+      Simulate.change(select, js.Dynamic.literal(target = js.Dynamic.literal(value = value)))
+    }
+
+    def suggestionTexts(panelEl: dom.raw.Element): Seq[String] = {
+      val items = panelEl.querySelectorAll(".autosuggest .dropdown-menu li a")
+      (0 until items.length).map(i => items(i).textContent)
+    }
+
+    def totalFlowForeignAddonText: String = {
+      val addons = container.querySelectorAll(".total-flow-form .input-group-addon")
+      require(addons.length >= 3, s"Expected foreign currency addon, found ${addons.length} addons")
+      addons(addons.length - 1).textContent
     }
 
     private def queryButtons(selector: String): Seq[HTMLButtonElement] = {
