@@ -324,6 +324,16 @@ final class TransactionGroupForm(implicit
       newState.withRefreshedDerivedFields(panelRef)
     }
 
+    def movePanel(fromPosition: Int, toPosition: Int, panelRef: Int => transactionPanel.Reference): State = {
+      require(fromPosition >= 0 && fromPosition < panelIndices.size)
+      require(toPosition >= 0 && toPosition < panelIndices.size)
+      val panelToMove = panelIndices(fromPosition)
+      val withoutPanel = panelIndices.take(fromPosition) ++ panelIndices.drop(fromPosition + 1)
+      val newPanelIndices =
+        withoutPanel.take(toPosition) ++ Seq(panelToMove) ++ withoutPanel.drop(toPosition)
+      copy(panelIndices = newPanelIndices).withRefreshedDerivedFields(panelRef)
+    }
+
     def withRefreshedDerivedFields(panelRef: Int => transactionPanel.Reference): State = {
       val flows = for (panelIndex <- panelIndices) yield {
         val datedMoney = panelRef(panelIndex).apply().flowValueOrDefault
@@ -498,6 +508,10 @@ final class TransactionGroupForm(implicit
                     defaultPanel =
                       if (firstPanel) None else Some(panelRef(panelIndex = state.panelIndices.head)()),
                     focusOnMount = firstPanel,
+                    showMoveButtons = state.panelIndices.size > 1,
+                    moveLeftCallback = if (i > 0) Some(moveTransactionPanel(i, i - 1)) else None,
+                    moveRightCallback =
+                      if (i < state.panelIndices.size - 1) Some(moveTransactionPanel(i, i + 1)) else None,
                     closeButtonCallback =
                       if (state.panelIndices.size <= 1) None else Some(removeTransactionPanel(panelIndex)),
                     onFormChange = this.onFormChange _,
@@ -624,6 +638,11 @@ final class TransactionGroupForm(implicit
 
     private def removeTransactionPanel(index: Int): Callback = LogExceptionsCallback {
       $.modState(state => logExceptions(state.minusPanelIndex(index, panelRef))).runNow()
+      LogExceptionsFuture(onFormChange()) // Make sure the state is updated after this
+    }
+
+    private def moveTransactionPanel(fromPosition: Int, toPosition: Int): Callback = LogExceptionsCallback {
+      $.modState(state => logExceptions(state.movePanel(fromPosition, toPosition, panelRef))).runNow()
       LogExceptionsFuture(onFormChange()) // Make sure the state is updated after this
     }
 

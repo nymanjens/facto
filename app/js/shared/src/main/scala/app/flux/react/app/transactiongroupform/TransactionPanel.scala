@@ -118,6 +118,9 @@ private[transactiongroupform] final class TransactionPanel(implicit
       showErrorMessages: Boolean,
       defaultPanel: Option[Proxy],
       focusOnMount: Boolean,
+      showMoveButtons: Boolean = false,
+      moveLeftCallback: Option[Callback] = None,
+      moveRightCallback: Option[Callback] = None,
       closeButtonCallback: Option[Callback],
       onFormChange: () => Unit,
   ): VdomElement = {
@@ -130,6 +133,9 @@ private[transactiongroupform] final class TransactionPanel(implicit
       showErrorMessages = showErrorMessages,
       defaultPanel = defaultPanel,
       focusOnMount = focusOnMount,
+      showMoveButtons = showMoveButtons,
+      moveLeftCallback = moveLeftCallback,
+      moveRightCallback = moveRightCallback,
       deleteButtonCallback = closeButtonCallback,
       onFormChange = onFormChange,
     )
@@ -245,6 +251,9 @@ private[transactiongroupform] final class TransactionPanel(implicit
       showErrorMessages: Boolean,
       defaultPanel: Option[Proxy],
       focusOnMount: Boolean,
+      showMoveButtons: Boolean,
+      moveLeftCallback: Option[Callback],
+      moveRightCallback: Option[Callback],
       deleteButtonCallback: Option[Callback],
       onFormChange: () => Unit,
   )
@@ -270,13 +279,34 @@ private[transactiongroupform] final class TransactionPanel(implicit
         Bootstrap.Panel()(
           Bootstrap.PanelHeading(
             <.span(props.title),
-            <<.ifThen(props.deleteButtonCallback.isDefined) {
+            <<.ifThen(props.showMoveButtons || props.deleteButtonCallback.isDefined) {
               <.div(
-                ^.className := "pull-right",
-                Bootstrap.Button(variant = Variant.default, size = Size.xs)(
-                  ^.onClick --> props.deleteButtonCallback.get,
-                  Bootstrap.FontAwesomeIcon("times", fixedWidth = true),
-                ),
+                ^.className := "pull-right transaction-panel-header-buttons",
+                <<.ifThen(props.showMoveButtons) {
+                  Bootstrap.ButtonGroup(
+                    Bootstrap.Button(variant = Variant.default, size = Size.xs)(
+                      ^.className := "move-transaction-left-button",
+                      ^.title := i18n("app.move-transaction-left"),
+                      ^.disabled := props.moveLeftCallback.isEmpty,
+                      ^^.ifDefined(props.moveLeftCallback)(cb => ^.onClick --> cb),
+                      Bootstrap.FontAwesomeIcon("arrow-left", fixedWidth = true),
+                    ),
+                    Bootstrap.Button(variant = Variant.default, size = Size.xs)(
+                      ^.className := "move-transaction-right-button",
+                      ^.title := i18n("app.move-transaction-right"),
+                      ^.disabled := props.moveRightCallback.isEmpty,
+                      ^^.ifDefined(props.moveRightCallback)(cb => ^.onClick --> cb),
+                      Bootstrap.FontAwesomeIcon("arrow-right", fixedWidth = true),
+                    ),
+                  )
+                },
+                <<.ifDefined(props.deleteButtonCallback) { closeCallback =>
+                  Bootstrap.Button(variant = Variant.default, size = Size.xs)(
+                    ^.className := "close-transaction-button",
+                    ^.onClick --> closeCallback,
+                    Bootstrap.FontAwesomeIcon("times", fixedWidth = true),
+                  )
+                },
               )
             },
           ),
