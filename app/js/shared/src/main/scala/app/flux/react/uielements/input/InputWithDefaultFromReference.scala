@@ -48,16 +48,14 @@ class InputWithDefaultFromReference[Value] private () extends HydroReactComponen
 
   def forOption[DelegateRef <: InputBase.Reference[Value]](
       ref: Reference,
-      defaultValueProxy: Option[() => InputBase.Proxy[Value]],
+      defaultSource: Option[DefaultSource],
       startWithDefault: Boolean = false,
       directUserChangeOnly: Boolean = false,
       delegateRefFactory: () => DelegateRef,
   )(inputElementFactory: InputElementExtraProps[DelegateRef] => VdomElement): VdomElement = {
     forSources(
       ref = ref,
-      defaultSources = defaultValueProxy
-        .map(factory => DefaultSource(key = "option-default", proxyFactory = factory))
-        .toVector,
+      defaultSources = defaultSource.toVector,
       startWithDefault = startWithDefault,
       directUserChangeOnly = directUserChangeOnly,
       delegateRefFactory = delegateRefFactory,

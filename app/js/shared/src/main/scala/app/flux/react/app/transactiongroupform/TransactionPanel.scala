@@ -147,11 +147,12 @@ private[transactiongroupform] final class TransactionPanel(implicit
 
   // **************** Public inner types ****************//
   final class Reference private[TransactionPanel] (private[TransactionPanel] val mutableRef: ThisMutableRef) {
-    def apply(): Proxy = new Proxy(() => mutableRef.get.asCallback.runNow())
+    def apply(): Proxy = new Proxy(key = mutableRef, () => mutableRef.get.asCallback.runNow())
   }
 
   final class Proxy private[TransactionPanel] (
-      private val maybeComponentFactory: () => Option[ThisComponentU]
+      val key: Any,
+      private val maybeComponentFactory: () => Option[ThisComponentU],
   ) {
     def rawTransactionDate: InputBase.Proxy[String] = fromBackendOrNull(_.rawTransactionDateRef())
     def rawConsumedDate: InputBase.Proxy[String] = fromBackendOrNull(_.rawConsumedDateRef())
@@ -273,7 +274,12 @@ private[transactiongroupform] final class TransactionPanel(implicit
         ) { mappedExtraProps =>
           stringInputWithDefault.forOption(
             ref = mappedExtraProps.ref,
-            defaultValueProxy = props.defaultPanel.map(proxy => () => proxy.rawTransactionDate),
+            defaultSource = props.defaultPanel.map(proxy =>
+              stringInputWithDefault.DefaultSource(
+                key = proxy.key,
+                proxyFactory = () => proxy.rawTransactionDate,
+              )
+            ),
             startWithDefault = props.defaultValues.isEmpty,
             delegateRefFactory = TextInput.ref _,
           ) { extraProps =>
@@ -307,7 +313,12 @@ private[transactiongroupform] final class TransactionPanel(implicit
           ) { extraProps1 =>
             stringInputWithDefault.forOption(
               ref = extraProps1.ref,
-              defaultValueProxy = props.defaultPanel.map(proxy => () => proxy.rawConsumedDate),
+              defaultSource = props.defaultPanel.map(proxy =>
+                stringInputWithDefault.DefaultSource(
+                  key = proxy.key,
+                  proxyFactory = () => proxy.rawConsumedDate,
+                )
+              ),
               startWithDefault = props.defaultValues.isEmpty,
               delegateRefFactory = TextInput.ref _,
             ) { extraProps2 =>
@@ -338,7 +349,12 @@ private[transactiongroupform] final class TransactionPanel(implicit
         },
         reservoirInputWithDefault.forOption(
           ref = moneyReservoirRef,
-          defaultValueProxy = props.defaultPanel.map(proxy => () => proxy.moneyReservoir),
+          defaultSource = props.defaultPanel.map(proxy =>
+            reservoirInputWithDefault.DefaultSource(
+              key = proxy.key,
+              proxyFactory = () => proxy.moneyReservoir,
+            )
+          ),
           startWithDefault = props.defaultValues.isEmpty,
           delegateRefFactory = reservoirSelectInput.ref _,
         ) { extraProps =>
@@ -357,7 +373,12 @@ private[transactiongroupform] final class TransactionPanel(implicit
         <<.ifThen(accountingConfig.accounts.size > 1) {
           accountInputWithDefault.forOption(
             ref = beneficiaryAccountRef,
-            defaultValueProxy = props.defaultPanel.map(proxy => () => proxy.beneficiaryAccount),
+            defaultSource = props.defaultPanel.map(proxy =>
+              accountInputWithDefault.DefaultSource(
+                key = proxy.key,
+                proxyFactory = () => proxy.beneficiaryAccount,
+              )
+            ),
             startWithDefault = props.defaultValues.isEmpty,
             directUserChangeOnly = true,
             delegateRefFactory = accountSelectInput.ref _,
@@ -377,7 +398,12 @@ private[transactiongroupform] final class TransactionPanel(implicit
         },
         categoryInputWithDefault.forOption(
           ref = categoryRef,
-          defaultValueProxy = props.defaultPanel.map(proxy => () => proxy.category),
+          defaultSource = props.defaultPanel.map(proxy =>
+            categoryInputWithDefault.DefaultSource(
+              key = proxy.key,
+              proxyFactory = () => proxy.category,
+            )
+          ),
           startWithDefault = props.defaultValues.isEmpty,
           directUserChangeOnly = true,
           delegateRefFactory = categorySelectInput.ref _,
@@ -399,7 +425,12 @@ private[transactiongroupform] final class TransactionPanel(implicit
         },
         stringInputWithDefault.forOption(
           ref = descriptionRef,
-          defaultValueProxy = props.defaultPanel.map(proxy => () => proxy.description),
+          defaultSource = props.defaultPanel.map(proxy =>
+            stringInputWithDefault.DefaultSource(
+              key = proxy.key,
+              proxyFactory = () => proxy.description,
+            )
+          ),
           startWithDefault = props.defaultValues.isEmpty,
           delegateRefFactory = AutosuggestTextInput.ref _,
         ) { extraProps =>
@@ -460,7 +491,12 @@ private[transactiongroupform] final class TransactionPanel(implicit
         ),
         tagsInputWithDefault.forOption(
           ref = tagsRef,
-          defaultValueProxy = props.defaultPanel.map(proxy => () => proxy.tags),
+          defaultSource = props.defaultPanel.map(proxy =>
+            tagsInputWithDefault.DefaultSource(
+              key = proxy.key,
+              proxyFactory = () => proxy.tags,
+            )
+          ),
           startWithDefault = props.defaultValues.isEmpty,
           delegateRefFactory = TagInput.ref _,
         ) { extraProps =>
