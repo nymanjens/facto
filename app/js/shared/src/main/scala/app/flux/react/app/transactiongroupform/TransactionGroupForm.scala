@@ -315,6 +315,7 @@ final class TransactionGroupForm(implicit
     }
 
     def minusPanelIndex(index: Int, panelRef: Int => transactionPanel.Reference): State = {
+      require(panelIndices.size > 1, "Cannot remove the only transaction panel")
       val newPanelIndices = panelIndices.filter(_ != index)
       var newState = copy(panelIndices = newPanelIndices)
       if (newPanelIndices.size == 1 && totalFlowRestriction == TotalFlowRestriction.ZeroSum) {
@@ -497,7 +498,8 @@ final class TransactionGroupForm(implicit
                     defaultPanel =
                       if (firstPanel) None else Some(panelRef(panelIndex = state.panelIndices.head)()),
                     focusOnMount = firstPanel,
-                    closeButtonCallback = if (firstPanel) None else Some(removeTransactionPanel(panelIndex)),
+                    closeButtonCallback =
+                      if (state.panelIndices.size <= 1) None else Some(removeTransactionPanel(panelIndex)),
                     onFormChange = this.onFormChange _,
                   )
                 }).toVdomArray,
