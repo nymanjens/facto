@@ -231,3 +231,4 @@ app.aggregate-by-month=Aggregate by month
 app.aggregate-by-year=Aggregate by year
 app.move-transaction-left=Move left
 app.move-transaction-right=Move right
+app.confirm-close-unsaved-changes=You have unsaved changes. Are you sure you want to close?

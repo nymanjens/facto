@@ -184,3 +184,4 @@ app.aggregate-by-month=Samenvoegen per maand
 app.aggregate-by-year=Samenvoegen per jaar
 app.move-transaction-left=Naar links verplaatsen
 app.move-transaction-right=Naar rechts verplaatsen
+app.confirm-close-unsaved-changes=Er zijn niet-opgeslagen wijzigingen. Weet u zeker dat u wilt sluiten?

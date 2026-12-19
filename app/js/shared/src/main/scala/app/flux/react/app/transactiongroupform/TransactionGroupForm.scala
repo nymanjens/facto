@@ -20,7 +20,9 @@ import app.models.access.AppJsEntityAccess
 import app.models.accounting.Transaction
 import app.models.accounting.TransactionGroup
 import app.models.accounting.config.Account
+import app.models.accounting.config.Category
 import app.models.accounting.config.Config
+import app.models.accounting.config.MoneyReservoir
 import app.models.accounting.Transaction.Attachment
 import app.models.user.User
 import hydro.common.I18n
@@ -396,16 +398,39 @@ final class TransactionGroupForm(implicit
     private val _panelRefs: mutable.Buffer[transactionPanel.Reference] =
       mutable.Buffer(transactionPanel.ref())
 
+    private var initialFormValues: Option[FormValues] = None
+
     private val onPasteEventListener: js.Function1[ClipboardEvent, Unit] = e => onPasteEvent(e)
+    private val onKeyDownEventListener: js.Function1[dom.KeyboardEvent, Unit] = e =>
+      logExceptions {
+        if (!e.defaultPrevented && (e.key == "Escape" || e.keyCode == 27)) {
+          if (hasUnsavedChanges && !dom.window.confirm(i18n("app.confirm-close-unsaved-changes"))) {
+            e.preventDefault()
+            e.stopImmediatePropagation()
+          }
+        }
+      }
+    private val onBeforeUnloadEventListener: js.Function1[dom.BeforeUnloadEvent, Unit] = e =>
+      logExceptions {
+        if (hasUnsavedChanges) {
+          e.preventDefault()
+          e.asInstanceOf[js.Dynamic].returnValue = ""
+        }
+      }
 
     override def didMount(props: Props, state: State): Callback = {
       dom.window.addEventListener("paste", onPasteEventListener)
+      dom.document.addEventListener("keydown", onKeyDownEventListener, useCapture = true)
+      dom.window.addEventListener("beforeunload", onBeforeUnloadEventListener)
       onFormChange()
+      initialFormValues = Some(currentFormValues($.state.runNow()))
       Callback.empty
     }
 
     override def willUnmount(props: Props, state: State): Callback = {
       dom.window.removeEventListener("paste", onPasteEventListener)
+      dom.document.removeEventListener("keydown", onKeyDownEventListener, useCapture = true)
+      dom.window.removeEventListener("beforeunload", onBeforeUnloadEventListener)
       Callback.empty
     }
 
@@ -809,6 +834,7 @@ final class TransactionGroupForm(implicit
                       attachments = Seq(),
                       attachmentsPendingUpload = Seq(),
                     )
+                    initialFormValues = Some(currentFormValues(newState))
                   }
               }
             }
@@ -837,6 +863,33 @@ final class TransactionGroupForm(implicit
           props.router.setPage(AppPages.NewTransactionGroupFromCopy(transactionGroupId = group.id))
       }
     }
+
+    private def hasUnsavedChanges: Boolean = {
+      initialFormValues.exists(_ != currentFormValues($.state.runNow()))
+    }
+
+    private def currentFormValues(state: State): FormValues = {
+      val panelValues = for (panelIndex <- state.panelIndices) yield {
+        val panel = panelRef(panelIndex).apply()
+        PanelValues(
+          rawTransactionDate = panel.rawTransactionDate.valueOrDefault,
+          rawConsumedDate = panel.rawConsumedDate.valueOrDefault,
+          moneyReservoir = panel.moneyReservoir.value,
+          beneficiaryAccount = panel.beneficiaryAccount.value,
+          category = panel.category.value,
+          description = panel.description.valueOrDefault,
+          flow = panel.flowValueOrDefault,
+          detailDescription = panel.detailDescription.valueOrDefault,
+          tags = panel.tags.value,
+          data = panel.data,
+        )
+      }
+      FormValues(
+        panels = panelValues,
+        attachments = state.attachments,
+        hasPendingUploads = state.attachmentsPendingUpload.nonEmpty,
+      )
+    }
   }
 
   // **************** Private inner types ****************//
@@ -845,4 +898,22 @@ final class TransactionGroupForm(implicit
     case object AddNew extends OperationMeta
     case class Edit(group: TransactionGroup, transactions: Seq[Transaction]) extends OperationMeta
   }
+
+  private case class FormValues(
+      panels: Seq[PanelValues],
+      attachments: Seq[Attachment],
+      hasPendingUploads: Boolean,
+  )
+  private case class PanelValues(
+      rawTransactionDate: String,
+      rawConsumedDate: String,
+      moneyReservoir: Option[MoneyReservoir],
+      beneficiaryAccount: Option[Account],
+      category: Option[Category],
+      description: String,
+      flow: DatedMoney,
+      detailDescription: String,
+      tags: Option[Seq[String]],
+      data: Option[transactionPanel.Data],
+  )
 }
