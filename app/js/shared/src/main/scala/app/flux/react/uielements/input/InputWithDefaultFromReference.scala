@@ -16,15 +16,19 @@ import scala.reflect.ClassTag
 import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 
 /**
- * Wrapper component around a given input component that provides a dynamic default value for
- * that component.
+ * Wrapper component around a given input component that provides one or more prioritized dynamic default
+ * value sources for that component.
+ *
+ * When multiple default sources are provided, they are ordered from highest to lowest priority. The input
+ * links to the highest-priority source whose value matches the current input value, and only follows
+ * updates from that active source.
  */
-class InputWithDefaultFromReference[Value] private () extends HydroReactComponent.Stateless {
+class InputWithDefaultFromReference[Value] private () extends HydroReactComponent {
 
   // **************** API ****************//
-  def forOption[DelegateRef <: InputBase.Reference[Value]](
+  def forSources[DelegateRef <: InputBase.Reference[Value]](
       ref: Reference,
-      defaultValueProxy: Option[() => InputBase.Proxy[Value]],
+      defaultSources: Seq[DefaultSource],
       startWithDefault: Boolean = false,
       directUserChangeOnly: Boolean = false,
       delegateRefFactory: () => DelegateRef,
@@ -33,13 +37,31 @@ class InputWithDefaultFromReference[Value] private () extends HydroReactComponen
       .component(
         TypedProps(
           delegateRefFactory = delegateRefFactory,
-          defaultValueProxy = defaultValueProxy,
+          defaultSources = defaultSources,
           startWithDefault = startWithDefault,
           inputElementFactory = inputElementFactory,
           directUserChangeOnly = directUserChangeOnly,
         )
       )
       .vdomElement
+  }
+
+  def forOption[DelegateRef <: InputBase.Reference[Value]](
+      ref: Reference,
+      defaultValueProxy: Option[() => InputBase.Proxy[Value]],
+      startWithDefault: Boolean = false,
+      directUserChangeOnly: Boolean = false,
+      delegateRefFactory: () => DelegateRef,
+  )(inputElementFactory: InputElementExtraProps[DelegateRef] => VdomElement): VdomElement = {
+    forSources(
+      ref = ref,
+      defaultSources = defaultValueProxy
+        .map(factory => DefaultSource(key = "option-default", proxyFactory = factory))
+        .toVector,
+      startWithDefault = startWithDefault,
+      directUserChangeOnly = directUserChangeOnly,
+      delegateRefFactory = delegateRefFactory,
+    )(inputElementFactory)
   }
 
   def apply[DelegateRef <: InputBase.Reference[Value]](
@@ -49,9 +71,9 @@ class InputWithDefaultFromReference[Value] private () extends HydroReactComponen
       directUserChangeOnly: Boolean = false,
       delegateRefFactory: () => DelegateRef,
   )(inputElementFactory: InputElementExtraProps[DelegateRef] => VdomElement): VdomElement = {
-    forOption(
+    forSources(
       ref = ref,
-      defaultValueProxy = Some(() => defaultValueProxy),
+      defaultSources = Seq(DefaultSource(key = "single-default", proxyFactory = () => defaultValueProxy)),
       startWithDefault = startWithDefault,
       delegateRefFactory = delegateRefFactory,
       directUserChangeOnly = directUserChangeOnly,
@@ -61,6 +83,11 @@ class InputWithDefaultFromReference[Value] private () extends HydroReactComponen
   def ref(): Reference = new Reference(Ref.toScalaComponent(component))
 
   // **************** Public inner types ****************//
+  case class DefaultSource(
+      key: Any,
+      proxyFactory: () => InputBase.Proxy[Value],
+  )
+
   case class InputElementExtraProps[DelegateRef <: InputBase.Reference[Value]](
       ref: DelegateRef,
       inputClasses: Seq[String],
@@ -70,20 +97,15 @@ class InputWithDefaultFromReference[Value] private () extends HydroReactComponen
       private[InputWithDefaultFromReference] val mutableRef: ThisMutableRef
   ) extends InputBase.Reference[Value] {
     override def apply() = {
-      mutableRef.get.asCallback.runNow() flatMap { proxy =>
-        val backend = proxy.backend
-        proxy.props.defaultValueProxy match {
-          case Some(_) => backend.implRef.get.asCallback.runNow() map (_.backend.delegateRef())
-          case None    => backend.dummyRef.get.asCallback.runNow() map (_.backend.delegateRef())
-        }
-      } getOrElse InputBase.Proxy.nullObject()
+      mutableRef.get.asCallback.runNow() map (_.backend.delegateRef()) getOrElse InputBase.Proxy.nullObject()
     }
   }
 
   // **************** Implementation of HydroReactComponent methods ****************//
-  override protected val statelessConfig = StatelessComponentConfig(
+  override protected val config = ComponentConfig(
     backendConstructor = new Backend(_),
-    componentName = "InputWithDefaultFromReferenceWrapper",
+    initialState = State(isConnected = false),
+    componentName = "InputWithDefaultFromReference",
   )
 
   // **************** Implementation of HydroReactComponent types ****************//
@@ -94,137 +116,143 @@ class InputWithDefaultFromReference[Value] private () extends HydroReactComponen
 
   protected case class TypedProps[DelegateRef <: InputBase.Reference[Value]](
       delegateRefFactory: () => DelegateRef,
-      defaultValueProxy: Option[() => InputBase.Proxy[Value]],
+      defaultSources: Seq[DefaultSource],
       startWithDefault: Boolean,
       inputElementFactory: InputElementExtraProps[DelegateRef] => VdomElement,
       directUserChangeOnly: Boolean,
   )
 
-  protected final class Backend(val $ : BackendScope[Props, State]) extends BackendBase($) {
-    val implRef = Impl.ref()
-    val dummyRef = Dummy.ref()
+  protected case class State(isConnected: Boolean)
 
-    override def render(props: Props, state: State) = logExceptions {
-      props.defaultValueProxy match {
-        case Some(_) => implRef.component(props).vdomElement
-        case None    => dummyRef.component(props).vdomElement
-      }
-    }
-  }
+  private final class RegisteredSource(
+      val proxyFactory: () => InputBase.Proxy[Value],
+      val listener: InputBase.Listener[Value],
+      var currentValue: Value,
+  )
 
-  protected object Impl extends HydroReactComponent {
+  protected final class Backend(val $ : BackendScope[Props, State])
+      extends BackendBase($)
+      with DidMount
+      with DidUpdate
+      with WillUnmount {
+    private var currentInputValue: Value = null.asInstanceOf[Value]
+    private var registeredSources: Seq[RegisteredSource] = Seq()
+    private var activeSourceIndex: Option[Int] = None
+    private var lastSetIsConnected: Boolean = false
+    private var isMounted: Boolean = false
+    private[InputWithDefaultFromReference] lazy val delegateRef = $.props.runNow().delegateRefFactory()
 
-    def ref() = Ref.toScalaComponent(component)
+    override def didMount(props: Props, state: State): Callback = LogExceptionsCallback {
+      isMounted = true
+      delegateRef().registerListener(InputValueListener)
+      registerSources(props.defaultSources)
 
-    override protected val config = ComponentConfig(
-      backendConstructor = new Backend(_),
-      initialState = ConnectionState.connectedToDefault,
-      componentName = "InputWithDefaultFromReferenceImpl",
-    )
+      if (props.startWithDefault && registeredSources.nonEmpty) {
+        val primaryDefaultValue = registeredSources.head.currentValue
+        currentInputValue = delegateRef().setValue(primaryDefaultValue)
+        updateActiveSourceIndex()
+        val callSucceeded = currentInputValue == primaryDefaultValue
 
-    override protected type Props = InputWithDefaultFromReference.this.Props
-    override protected type State = ConnectionState
-
-    protected final class Backend(val $ : BackendScope[Props, State])
-        extends BackendBase($)
-        with DidMount
-        with WillUnmount {
-      private var currentInputValue: Value = null.asInstanceOf[Value]
-      private var currentDefaultValue: Value = null.asInstanceOf[Value]
-      private[InputWithDefaultFromReference] lazy val delegateRef = $.props.runNow().delegateRefFactory()
-
-      override def didMount(props: Props, state: State): Callback = LogExceptionsCallback {
-        delegateRef().registerListener(InputValueListener)
-        props.defaultValueProxy.get().registerListener(DefaultValueListener)
-
-        currentDefaultValue = props.defaultValueProxy.get().valueOrDefault
-        if (props.startWithDefault) {
-          currentInputValue = delegateRef().setValue(currentDefaultValue)
-          $.setState(ConnectionState(isConnected = currentDefaultValue == currentInputValue)).runNow()
-          val callSucceeded = currentInputValue == currentDefaultValue
-
-          if (!callSucceeded) {
-            // Try again at a later time. This can happen if there are inputs dependent on each others value
-            Future {
-              currentInputValue = delegateRef().setValue(currentDefaultValue)
-              $.setState(ConnectionState(isConnected = currentDefaultValue == currentInputValue)).runNow()
+        if (!callSucceeded) {
+          // Try again at a later time. This can happen if there are inputs dependent on each other's value.
+          Future {
+            if (isMounted && registeredSources.nonEmpty) {
+              val retryDefaultValue = registeredSources.head.currentValue
+              currentInputValue = delegateRef().setValue(retryDefaultValue)
+              updateActiveSourceIndex()
             }
           }
-        } else {
-          currentInputValue = delegateRef().valueOrDefault
-          $.setState(ConnectionState(isConnected = currentDefaultValue == currentInputValue)).runNow()
         }
+      } else {
+        currentInputValue = delegateRef().valueOrDefault
+        updateActiveSourceIndex()
       }
+    }
 
-      override def willUnmount(props: Props, state: State): Callback = LogExceptionsCallback {
-        props.defaultValueProxy.get().deregisterListener(DefaultValueListener)
+    override def didUpdate(
+        prevProps: Props,
+        currentProps: Props,
+        prevState: State,
+        currentState: State,
+    ): Callback = LogExceptionsCallback {
+      if (prevProps.defaultSources.map(_.key) != currentProps.defaultSources.map(_.key)) {
+        deregisterSources()
+        registerSources(currentProps.defaultSources)
+        currentInputValue = delegateRef().valueOrDefault
+        updateActiveSourceIndex()
       }
+    }
 
-      override def render(props: Props, state: State) = logExceptions {
-        def renderInternal[DelegateRef <: InputBase.Reference[Value]](props: TypedProps[DelegateRef]) = {
-          val inputClasses = if (state.isConnected) Seq("bound-until-change") else Seq()
-          props.inputElementFactory(
-            InputElementExtraProps(delegateRef.asInstanceOf[DelegateRef], inputClasses)
-          )
-        }
-        renderInternal(props)
+    override def willUnmount(props: Props, state: State): Callback = LogExceptionsCallback {
+      isMounted = false
+      delegateRef().deregisterListener(InputValueListener)
+      deregisterSources()
+    }
+
+    override def render(props: Props, state: State) = logExceptions {
+      def renderInternal[DelegateRef <: InputBase.Reference[Value]](props: TypedProps[DelegateRef]) = {
+        val inputClasses = if (state.isConnected) Seq("bound-until-change") else Seq()
+        props.inputElementFactory(
+          InputElementExtraProps(delegateRef.asInstanceOf[DelegateRef], inputClasses)
+        )
       }
+      renderInternal(props)
+    }
 
-      private object InputValueListener extends InputBase.Listener[Value] {
-        override def onChange(newInputValue: Value, directUserChange: Boolean) = LogExceptionsCallback {
-          currentInputValue = newInputValue
-
-          $.setState(ConnectionState(isConnected = currentDefaultValue == newInputValue)).runNow()
-        }
+    private def registerSources(sources: Seq[DefaultSource]): Unit = {
+      registeredSources = for ((source, index) <- sources.zipWithIndex) yield {
+        val listener = createSourceListener(index)
+        val proxy = source.proxyFactory()
+        proxy.registerListener(listener)
+        new RegisteredSource(
+          proxyFactory = source.proxyFactory,
+          listener = listener,
+          currentValue = proxy.valueOrDefault,
+        )
       }
+    }
 
-      private object DefaultValueListener extends InputBase.Listener[Value] {
+    private def deregisterSources(): Unit = {
+      for (registered <- registeredSources) {
+        registered.proxyFactory().deregisterListener(registered.listener)
+      }
+      registeredSources = Seq()
+      activeSourceIndex = None
+    }
+
+    private def updateActiveSourceIndex(): Unit = {
+      activeSourceIndex = registeredSources.indexWhere(_.currentValue == currentInputValue) match {
+        case -1  => None
+        case idx => Some(idx)
+      }
+      val isConnected = activeSourceIndex.isDefined
+      if (lastSetIsConnected != isConnected) {
+        lastSetIsConnected = isConnected
+        $.setState(State(isConnected = isConnected)).runNow()
+      }
+    }
+
+    private object InputValueListener extends InputBase.Listener[Value] {
+      override def onChange(newInputValue: Value, directUserChange: Boolean) = LogExceptionsCallback {
+        currentInputValue = newInputValue
+        updateActiveSourceIndex()
+      }
+    }
+
+    private def createSourceListener(sourceIndex: Int): InputBase.Listener[Value] =
+      new InputBase.Listener[Value] {
         override def onChange(newDefaultValue: Value, directUserChange: Boolean) = LogExceptionsCallback {
-          currentDefaultValue = newDefaultValue
+          if (sourceIndex < registeredSources.size) {
+            val wasActiveSource = activeSourceIndex.contains(sourceIndex)
+            registeredSources(sourceIndex).currentValue = newDefaultValue
 
-          val inputProxy = delegateRef()
-          if (
-            $.state
-              .runNow()
-              .isConnected && (directUserChange || ! $.props.runNow().directUserChangeOnly)
-          ) {
-            currentInputValue = inputProxy.setValue(newDefaultValue)
+            if (wasActiveSource && (directUserChange || ! $.props.runNow().directUserChangeOnly)) {
+              currentInputValue = delegateRef().setValue(newDefaultValue)
+            }
+            updateActiveSourceIndex()
           }
-          $.setState(ConnectionState(isConnected = newDefaultValue == currentInputValue)).runNow()
         }
       }
-    }
-
-    case class ConnectionState(isConnected: Boolean)
-    object ConnectionState {
-      val connectedToDefault = ConnectionState(true)
-      val disconnected = ConnectionState(true)
-    }
-  }
-
-  protected object Dummy extends HydroReactComponent.Stateless {
-
-    def ref() = Ref.toScalaComponent(component)
-
-    override protected val statelessConfig = StatelessComponentConfig(
-      backendConstructor = new Backend(_),
-      componentName = "DummyInputWithDefaultFromReference",
-    )
-
-    override protected type Props = InputWithDefaultFromReference.this.Props
-
-    protected final class Backend(val $ : BackendScope[Props, State]) extends BackendBase($) {
-      private[InputWithDefaultFromReference] lazy val delegateRef = $.props.runNow().delegateRefFactory()
-
-      override def render(props: Props, state: State) = logExceptions {
-        def renderInternal[DelegateRef <: InputBase.Reference[Value]](props: TypedProps[DelegateRef]) = {
-          props.inputElementFactory(
-            InputElementExtraProps(delegateRef.asInstanceOf[DelegateRef], inputClasses = Seq())
-          )
-        }
-        renderInternal(props)
-      }
-    }
   }
 }
 
