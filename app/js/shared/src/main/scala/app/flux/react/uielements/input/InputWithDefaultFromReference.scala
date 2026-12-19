@@ -2,6 +2,7 @@ package app.flux.react.uielements.input
 
 import hydro.common.JsLoggingUtils.LogExceptionsCallback
 import hydro.common.JsLoggingUtils.logExceptions
+import hydro.flux.react.HydroReactComponent
 import hydro.flux.react.uielements.input.InputBase
 import japgolly.scalajs.react.Ref.ToScalaComponent
 import japgolly.scalajs.react._
@@ -18,12 +19,7 @@ import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
  * Wrapper component around a given input component that provides a dynamic default value for
  * that component.
  */
-class InputWithDefaultFromReference[Value] private () {
-
-  private val component = ScalaComponent
-    .builder[Props.any]("InputWithDefaultFromReferenceWrapper")
-    .renderBackend[Backend]
-    .build
+class InputWithDefaultFromReference[Value] private () extends HydroReactComponent.Stateless {
 
   // **************** API ****************//
   def forOption[DelegateRef <: InputBase.Reference[Value]](
@@ -35,7 +31,7 @@ class InputWithDefaultFromReference[Value] private () {
   )(inputElementFactory: InputElementExtraProps[DelegateRef] => VdomElement): VdomElement = {
     ref.mutableRef
       .component(
-        Props(
+        TypedProps(
           delegateRefFactory = delegateRefFactory,
           defaultValueProxy = defaultValueProxy,
           startWithDefault = startWithDefault,
@@ -84,27 +80,31 @@ class InputWithDefaultFromReference[Value] private () {
     }
   }
 
-  // **************** Private inner types ****************//
-  private type ThisCtorSummoner = CtorType.Summoner.Aux[Box[Props.any], Children.None, CtorType.Props]
-  private type ThisMutableRef = ToScalaComponent[Props.any, State, Backend, ThisCtorSummoner#CT]
-  private type State = Unit
+  // **************** Implementation of HydroReactComponent methods ****************//
+  override protected val statelessConfig = StatelessComponentConfig(
+    backendConstructor = new Backend(_),
+    componentName = "InputWithDefaultFromReferenceWrapper",
+  )
 
-  private case class Props[DelegateRef <: InputBase.Reference[Value]](
+  // **************** Implementation of HydroReactComponent types ****************//
+  private type ThisCtorSummoner = CtorType.Summoner.Aux[Box[Props], Children.None, CtorType.Props]
+  private type ThisMutableRef = ToScalaComponent[Props, State, Backend, ThisCtorSummoner#CT]
+
+  protected type Props = TypedProps[_ <: InputBase.Reference[Value]]
+
+  protected case class TypedProps[DelegateRef <: InputBase.Reference[Value]](
       delegateRefFactory: () => DelegateRef,
       defaultValueProxy: Option[() => InputBase.Proxy[Value]],
       startWithDefault: Boolean,
       inputElementFactory: InputElementExtraProps[DelegateRef] => VdomElement,
       directUserChangeOnly: Boolean,
   )
-  private object Props {
-    type any = Props[_ <: InputBase.Reference[Value]]
-  }
 
-  private final class Backend(val $ : BackendScope[Props.any, State]) {
-    val implRef = Ref.toScalaComponent(Impl.component)
-    val dummyRef = Ref.toScalaComponent(Dummy.component)
+  protected final class Backend(val $ : BackendScope[Props, State]) extends BackendBase($) {
+    val implRef = Impl.ref()
+    val dummyRef = Dummy.ref()
 
-    def render(props: Props.any, state: State) = logExceptions {
+    override def render(props: Props, state: State) = logExceptions {
       props.defaultValueProxy match {
         case Some(_) => implRef.component(props).vdomElement
         case None    => dummyRef.component(props).vdomElement
@@ -112,24 +112,28 @@ class InputWithDefaultFromReference[Value] private () {
     }
   }
 
-  private object Impl {
+  protected object Impl extends HydroReactComponent {
 
-    val component = ScalaComponent
-      .builder[Props.any]("InputWithDefaultFromReferenceImpl")
-      .initialState[State](ConnectionState.connectedToDefault)
-      .renderBackend[Backend]
-      .componentDidMount(scope => scope.backend.didMount(scope.props))
-      .componentWillUnmount(scope => scope.backend.willUnmount(scope.props))
-      .build
+    def ref() = Ref.toScalaComponent(component)
 
-    type State = ConnectionState
+    override protected val config = ComponentConfig(
+      backendConstructor = new Backend(_),
+      initialState = ConnectionState.connectedToDefault,
+      componentName = "InputWithDefaultFromReferenceImpl",
+    )
 
-    final class Backend(val $ : BackendScope[Props.any, State]) {
+    override protected type Props = InputWithDefaultFromReference.this.Props
+    override protected type State = ConnectionState
+
+    protected final class Backend(val $ : BackendScope[Props, State])
+        extends BackendBase($)
+        with DidMount
+        with WillUnmount {
       private var currentInputValue: Value = null.asInstanceOf[Value]
       private var currentDefaultValue: Value = null.asInstanceOf[Value]
       private[InputWithDefaultFromReference] lazy val delegateRef = $.props.runNow().delegateRefFactory()
 
-      def didMount(props: Props.any): Callback = LogExceptionsCallback {
+      override def didMount(props: Props, state: State): Callback = LogExceptionsCallback {
         delegateRef().registerListener(InputValueListener)
         props.defaultValueProxy.get().registerListener(DefaultValueListener)
 
@@ -152,12 +156,12 @@ class InputWithDefaultFromReference[Value] private () {
         }
       }
 
-      def willUnmount(props: Props.any): Callback = LogExceptionsCallback {
+      override def willUnmount(props: Props, state: State): Callback = LogExceptionsCallback {
         props.defaultValueProxy.get().deregisterListener(DefaultValueListener)
       }
 
-      def render(props: Props.any, state: State) = logExceptions {
-        def renderInternal[DelegateRef <: InputBase.Reference[Value]](props: Props[DelegateRef]) = {
+      override def render(props: Props, state: State) = logExceptions {
+        def renderInternal[DelegateRef <: InputBase.Reference[Value]](props: TypedProps[DelegateRef]) = {
           val inputClasses = if (state.isConnected) Seq("bound-until-change") else Seq()
           props.inputElementFactory(
             InputElementExtraProps(delegateRef.asInstanceOf[DelegateRef], inputClasses)
@@ -198,20 +202,22 @@ class InputWithDefaultFromReference[Value] private () {
     }
   }
 
-  private object Dummy {
+  protected object Dummy extends HydroReactComponent.Stateless {
 
-    val component = ScalaComponent
-      .builder[Props.any]("DummyInputWithDefaultFromReference")
-      .renderBackend[Backend]
-      .build
+    def ref() = Ref.toScalaComponent(component)
 
-    type State = Unit
+    override protected val statelessConfig = StatelessComponentConfig(
+      backendConstructor = new Backend(_),
+      componentName = "DummyInputWithDefaultFromReference",
+    )
 
-    final class Backend(val $ : BackendScope[Props.any, State]) {
+    override protected type Props = InputWithDefaultFromReference.this.Props
+
+    protected final class Backend(val $ : BackendScope[Props, State]) extends BackendBase($) {
       private[InputWithDefaultFromReference] lazy val delegateRef = $.props.runNow().delegateRefFactory()
 
-      def render(props: Props.any, state: State) = logExceptions {
-        def renderInternal[DelegateRef <: InputBase.Reference[Value]](props: Props[DelegateRef]) = {
+      override def render(props: Props, state: State) = logExceptions {
+        def renderInternal[DelegateRef <: InputBase.Reference[Value]](props: TypedProps[DelegateRef]) = {
           props.inputElementFactory(
             InputElementExtraProps(delegateRef.asInstanceOf[DelegateRef], inputClasses = Seq())
           )
