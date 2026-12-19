@@ -93,8 +93,6 @@ private[transactiongroupform] final class TransactionPanel(implicit
       .renderBackend[Backend]
       .componentWillMount($ =>
         LogExceptionsCallback {
-          $.backend.updateAllDescriptionSuggestionsForCategory()
-
           // Note: This is not strictly correct because we are using changing state from outside
           // this component without listening to the tagsStore for changes. This is because being
           // up-to-date is not really necessary but would introduce a lot of code.
@@ -285,6 +283,7 @@ private[transactiongroupform] final class TransactionPanel(implicit
 
     def didMount(): Callback = LogExceptionsCallback {
       isMounted = true
+      updateAllDescriptionSuggestionsForCategory()
     }
 
     def willUnmount(): Callback = LogExceptionsCallback {
@@ -619,26 +618,32 @@ private[transactiongroupform] final class TransactionPanel(implicit
     }
 
     def updateAllDescriptionSuggestionsForCategory(): Unit = async {
-      val category = categoryRef().value.get
-      val allSuggestions = $.state.runNow().allDescriptionSuggestionsForCategory
-      if (allSuggestions.isEmpty || allSuggestions.get.category != category) {
-        val transactions = await(
-          entityAccess
-            .newQuery[Transaction]()
-            .filter(ModelFields.Transaction.categoryCode === category.code)
-            .sort(AppDbQuerySorting.Transaction.deterministicallyByCreateDate.reversed)
-            .limit(300)
-            .data()
-        )
-        // Only update if category is still the same
-        if (categoryRef().value.get == category) {
-          val suggestions = transactions.toStream.map(_.description).distinct.toVector
-          $.modState(
-            _.copy(
-              allDescriptionSuggestionsForCategory = Some(State.CategoryAndSuggestions(category, suggestions))
-            )
-          )
-            .runNow()
+      if (isMounted) {
+        categoryRef().value match {
+          case Some(category) =>
+            val allSuggestions = $.state.runNow().allDescriptionSuggestionsForCategory
+            if (allSuggestions.isEmpty || allSuggestions.get.category != category) {
+              val transactions = await(
+                entityAccess
+                  .newQuery[Transaction]()
+                  .filter(ModelFields.Transaction.categoryCode === category.code)
+                  .sort(AppDbQuerySorting.Transaction.deterministicallyByCreateDate.reversed)
+                  .limit(300)
+                  .data()
+              )
+              // Only update if still mounted and category is still the same
+              if (isMounted && categoryRef().value.contains(category)) {
+                val suggestions = transactions.toStream.map(_.description).distinct.toVector
+                $.modState(
+                  _.copy(
+                    allDescriptionSuggestionsForCategory =
+                      Some(State.CategoryAndSuggestions(category, suggestions))
+                  )
+                )
+                  .runNow()
+              }
+            }
+          case None =>
         }
       }
     }
@@ -646,13 +651,16 @@ private[transactiongroupform] final class TransactionPanel(implicit
       if (enteredValue.length < 2) {
         Seq()
       } else {
-        val category = categoryRef().value.get
-        val allSuggestions = $.state.runNow().allDescriptionSuggestionsForCategory
-        if (allSuggestions.isDefined && allSuggestions.get.category == category) {
-          val enteredValueLower = enteredValue.toLowerCase
-          allSuggestions.get.suggestions.filter(_.toLowerCase contains enteredValueLower)
-        } else {
-          Seq()
+        categoryRef().value match {
+          case Some(category) =>
+            val allSuggestions = $.state.runNow().allDescriptionSuggestionsForCategory
+            if (allSuggestions.isDefined && allSuggestions.get.category == category) {
+              val enteredValueLower = enteredValue.toLowerCase
+              allSuggestions.get.suggestions.filter(_.toLowerCase contains enteredValueLower)
+            } else {
+              Seq()
+            }
+          case None => Seq()
         }
       }
     }
