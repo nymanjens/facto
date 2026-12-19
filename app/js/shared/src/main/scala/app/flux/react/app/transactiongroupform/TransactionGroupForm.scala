@@ -398,6 +398,8 @@ final class TransactionGroupForm(implicit
     private val _panelRefs: mutable.Buffer[transactionPanel.Reference] =
       mutable.Buffer(transactionPanel.ref())
 
+    private var isMounted: Boolean = false
+    private var uploadGeneration: Int = 0
     private var initialFormValues: Option[FormValues] = None
 
     private val onPasteEventListener: js.Function1[ClipboardEvent, Unit] = e => onPasteEvent(e)
@@ -419,6 +421,7 @@ final class TransactionGroupForm(implicit
       }
 
     override def didMount(props: Props, state: State): Callback = {
+      isMounted = true
       dom.window.addEventListener("paste", onPasteEventListener)
       dom.document.addEventListener("keydown", onKeyDownEventListener, useCapture = true)
       dom.window.addEventListener("beforeunload", onBeforeUnloadEventListener)
@@ -428,6 +431,7 @@ final class TransactionGroupForm(implicit
     }
 
     override def willUnmount(props: Props, state: State): Callback = {
+      isMounted = false
       dom.window.removeEventListener("paste", onPasteEventListener)
       dom.document.removeEventListener("keydown", onKeyDownEventListener, useCapture = true)
       dom.window.removeEventListener("beforeunload", onBeforeUnloadEventListener)
@@ -661,35 +665,43 @@ final class TransactionGroupForm(implicit
             state.copy(attachmentsPendingUpload = state.attachmentsPendingUpload :+ attachmentPendingUpload)
           ).runNow()
 
+          val generation = uploadGeneration
           val fileReader = new FileReader()
           fileReader.onload = e => {
-            val result = fileReader.result.asInstanceOf[ArrayBuffer]
-            attachmentStore.storeFileAndReturnHash(result).onComplete {
-              case Success(hash) =>
-                $.modState { state =>
-                  val remainingPending = state.attachmentsPendingUpload.filter(_ != attachmentPendingUpload)
-                  val clearedError =
-                    if (
-                      remainingPending.isEmpty &&
-                      state.globalErrorMessage.contains(i18n("app.error.attachmentsStillUploading"))
-                    ) None
-                    else state.globalErrorMessage
-                  state.copy(
-                    attachmentsPendingUpload = remainingPending,
-                    attachments = state.attachments :+ attachmentPendingUpload.toAttachment(hash),
-                    globalErrorMessage = clearedError,
-                  )
-                }.runNow()
+            if (isMounted && uploadGeneration == generation) {
+              val result = fileReader.result.asInstanceOf[ArrayBuffer]
+              attachmentStore.storeFileAndReturnHash(result).onComplete {
+                case Success(hash) =>
+                  if (isMounted && uploadGeneration == generation) {
+                    $.modState { state =>
+                      val remainingPending =
+                        state.attachmentsPendingUpload.filter(_ != attachmentPendingUpload)
+                      val clearedError =
+                        if (
+                          remainingPending.isEmpty &&
+                          state.globalErrorMessage.contains(i18n("app.error.attachmentsStillUploading"))
+                        ) None
+                        else state.globalErrorMessage
+                      state.copy(
+                        attachmentsPendingUpload = remainingPending,
+                        attachments = state.attachments :+ attachmentPendingUpload.toAttachment(hash),
+                        globalErrorMessage = clearedError,
+                      )
+                    }.runNow()
+                  }
 
-              case Failure(exception) =>
-                exception.printStackTrace()
-                $.modState(state =>
-                  state.copy(
-                    globalErrorMessage = Some(s"Failed to upload attachment: ${file.name}"),
-                    attachmentsPendingUpload =
-                      state.attachmentsPendingUpload.filter(_ != attachmentPendingUpload),
-                  )
-                ).runNow()
+                case Failure(exception) =>
+                  exception.printStackTrace()
+                  if (isMounted && uploadGeneration == generation) {
+                    $.modState(state =>
+                      state.copy(
+                        globalErrorMessage = Some(s"Failed to upload attachment: ${file.name}"),
+                        attachmentsPendingUpload =
+                          state.attachmentsPendingUpload.filter(_ != attachmentPendingUpload),
+                      )
+                    ).runNow()
+                  }
+              }
             }
           }
           fileReader.readAsArrayBuffer(file)
@@ -844,6 +856,7 @@ final class TransactionGroupForm(implicit
                   if (redirectOnSuccess) {
                     props.router.setPage(PopupEditorPage.getParentPage(props.router))
                   } else {
+                    uploadGeneration += 1
                     newState = newState.copy(
                       showErrorMessages = false,
                       globalErrorMessage = None,
