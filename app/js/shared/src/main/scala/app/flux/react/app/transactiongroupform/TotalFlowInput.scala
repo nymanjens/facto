@@ -8,6 +8,7 @@ import app.common.money.ReferenceMoney
 import hydro.common.JsLoggingUtils.LogExceptionsCallback
 import hydro.common.JsLoggingUtils.logExceptions
 import hydro.common.time.Clock
+import hydro.common.time.LocalDateTime
 import hydro.flux.react.ReactVdomUtils.^^
 import hydro.flux.react.uielements.Bootstrap
 import japgolly.scalajs.react._
@@ -42,7 +43,7 @@ private[transactiongroupform] final class TotalFlowInput(implicit
         }
 
         val foreignMoney = props.foreignCurrency map { foreignCurrency =>
-          val datedMoney = state.parsedValueOrDefault.withDate(clock.now)
+          val datedMoney = state.parsedValueOrDefault.withDate(props.exchangeRateDate getOrElse clock.now)
           datedMoney.exchangedForCurrency(foreignCurrency)
         }
 
@@ -93,9 +94,10 @@ private[transactiongroupform] final class TotalFlowInput(implicit
       defaultValue: ReferenceMoney = ReferenceMoney(0),
       forceValue: Option[ReferenceMoney],
       foreignCurrency: Option[Currency],
+      exchangeRateDate: Option[LocalDateTime] = None,
       onChange: ReferenceMoney => Unit,
   ): VdomElement = {
-    component(Props(defaultValue, forceValue, foreignCurrency, onChange))
+    component(Props(defaultValue, forceValue, foreignCurrency, exchangeRateDate, onChange))
   }
 
   // **************** Private inner types ****************//
@@ -103,6 +105,7 @@ private[transactiongroupform] final class TotalFlowInput(implicit
       defaultValue: ReferenceMoney,
       forceValue: Option[ReferenceMoney],
       foreignCurrency: Option[Currency],
+      exchangeRateDate: Option[LocalDateTime],
       onChangeListener: ReferenceMoney => Unit,
   )
 

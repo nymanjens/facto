@@ -31,6 +31,7 @@ import hydro.common.JsLoggingUtils.LogExceptionsFuture
 import hydro.common.JsLoggingUtils.logExceptions
 import hydro.common.time.Clock
 import hydro.common.time.JavaTimeImplicits._
+import hydro.common.time.LocalDateTime
 import hydro.common.time.LocalDateTimes
 import hydro.common.ScalaUtils.ifThenOption
 import hydro.flux.action.Dispatcher
@@ -288,6 +289,7 @@ final class TransactionGroupForm(implicit
         nextPanelIndex = numberOfTransactions,
         // The following fields are refreshed by onFormChange() when the component is mounted
         foreignCurrency = None,
+        foreignCurrencyDate = None,
         totalFlowRestriction = totalFlowRestriction,
         totalFlow = initialTotalFlow,
         totalFlowExceptLast = initialTotalFlowExceptLast,
@@ -315,6 +317,7 @@ final class TransactionGroupForm(implicit
       showErrorMessages: Boolean = false,
       globalErrorMessage: Option[String] = None,
       foreignCurrency: Option[Currency],
+      foreignCurrencyDate: Option[LocalDateTime],
       totalFlowRestriction: TotalFlowRestriction,
       totalFlow: ReferenceMoney,
       totalFlowExceptLast: ReferenceMoney,
@@ -350,18 +353,16 @@ final class TransactionGroupForm(implicit
     }
 
     def withRefreshedDerivedFields(panelRef: Int => transactionPanel.Reference): State = {
-      val flows = for (panelIndex <- panelIndices) yield {
-        val datedMoney = panelRef(panelIndex).apply().flowValueOrDefault
-        datedMoney.exchangedForReferenceCurrency()
+      val datedMoneys = for (panelIndex <- panelIndices) yield {
+        panelRef(panelIndex).apply().flowValueOrDefault
       }
-      val currencies = for {
-        panelIndex <- panelIndices
-        reservoir <- Option(panelRef(panelIndex).apply().moneyReservoir.valueOrDefault)
-      } yield reservoir.currency
+      val flows = datedMoneys.map(_.exchangedForReferenceCurrency())
+      val foreignDatedMoney = datedMoneys.find(_.currency.isForeign)
 
       val sumOfFlow = flows.sum
       var newState = copy(
-        foreignCurrency = currencies.find(_.isForeign),
+        foreignCurrency = foreignDatedMoney.map(_.currency),
+        foreignCurrencyDate = foreignDatedMoney.map(_.date),
         totalFlowExceptLast = flows.dropRight(1).sum,
         flowFractions = flows.map(flow => if (sumOfFlow.isZero) 0.0 else flow.toDouble / sumOfFlow.toDouble),
       )
@@ -489,6 +490,7 @@ final class TransactionGroupForm(implicit
                     if (state.totalFlowRestriction == TotalFlowRestriction.ChooseTotal) None
                     else Some(state.totalFlow),
                   foreignCurrency = state.foreignCurrency,
+                  exchangeRateDate = state.foreignCurrencyDate,
                   onChange = updateTotalFlow,
                 ),
                 totalFlowRestrictionInput(
