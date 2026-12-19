@@ -64,9 +64,11 @@ object InputComponent {
               }
             }
 
-            val newValue = ValueTransformer.stringToValueOrDefault(cleanedNewString, props)
-            val oldValue = ValueTransformer.stringToValueOrDefault(state.valueString, props)
-            if (oldValue != newValue) {
+            val newMaybeValue = ValueTransformer.stringToValue(cleanedNewString, props)
+            val oldMaybeValue = ValueTransformer.stringToValue(state.valueString, props)
+            val newValue = newMaybeValue getOrElse props.defaultValue
+            val oldValue = oldMaybeValue getOrElse props.defaultValue
+            if (oldValue != newValue || oldMaybeValue != newMaybeValue) {
               for (listener <- context.state.listeners) {
                 listener.onChange(newValue, directUserChange = true).runNow()
               }
