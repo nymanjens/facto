@@ -311,7 +311,7 @@ final class TransactionGroupForm(implicit
         panelIndices = panelIndices :+ nextPanelIndex,
         flowFractions = flowFractions :+ 0.0,
         nextPanelIndex = nextPanelIndex + 1,
-      ).withRefreshedFlowFractions(panelRef)
+      ).withRefreshedDerivedFields(panelRef)
     }
 
     def minusPanelIndex(index: Int, panelRef: Int => transactionPanel.Reference): State = {
@@ -320,18 +320,29 @@ final class TransactionGroupForm(implicit
       if (newPanelIndices.size == 1 && totalFlowRestriction == TotalFlowRestriction.ZeroSum) {
         newState = newState.copy(totalFlowRestriction = TotalFlowRestriction.AnyTotal)
       }
-      newState.withRefreshedFlowFractions(panelRef)
+      newState.withRefreshedDerivedFields(panelRef)
     }
 
-    def withRefreshedFlowFractions(panelRef: Int => transactionPanel.Reference): State = {
+    def withRefreshedDerivedFields(panelRef: Int => transactionPanel.Reference): State = {
       val flows = for (panelIndex <- panelIndices) yield {
         val datedMoney = panelRef(panelIndex).apply().flowValueOrDefault
         datedMoney.exchangedForReferenceCurrency()
       }
+      val currencies = for {
+        panelIndex <- panelIndices
+        reservoir <- Option(panelRef(panelIndex).apply().moneyReservoir.valueOrDefault)
+      } yield reservoir.currency
+
       val sumOfFlow = flows.sum
-      copy(
-        flowFractions = flows.map(flow => if (sumOfFlow.isZero) 0.0 else flow.toDouble / sumOfFlow.toDouble)
+      var newState = copy(
+        foreignCurrency = currencies.find(_.isForeign),
+        totalFlowExceptLast = flows.dropRight(1).sum,
+        flowFractions = flows.map(flow => if (sumOfFlow.isZero) 0.0 else flow.toDouble / sumOfFlow.toDouble),
       )
+      if (newState.totalFlowRestriction == TotalFlowRestriction.AnyTotal) {
+        newState = newState.copy(totalFlow = sumOfFlow)
+      }
+      newState
     }
 
     def containsAttachment(pendingAttachment: State.AttachmentPendingUpload): Boolean = {
@@ -631,28 +642,7 @@ final class TransactionGroupForm(implicit
     }
 
     def onFormChange(): Unit = {
-      $.modState(state =>
-        logExceptions {
-          val flows = for (panelIndex <- state.panelIndices) yield {
-            val datedMoney = panelRef(panelIndex).apply().flowValueOrDefault
-            datedMoney.exchangedForReferenceCurrency()
-          }
-          val currencies = for (panelIndex <- state.panelIndices) yield {
-            panelRef(panelIndex).apply().moneyReservoir.valueOrDefault.currency
-          }
-
-          var newState = state
-            .copy(
-              foreignCurrency = currencies.find(_.isForeign),
-              totalFlowExceptLast = flows.dropRight(1).sum,
-            )
-            .withRefreshedFlowFractions(panelRef)
-          if (state.totalFlowRestriction == TotalFlowRestriction.AnyTotal) {
-            newState = newState.copy(totalFlow = flows.sum)
-          }
-          newState
-        }
-      ).runNow()
+      $.modState(state => logExceptions(state.withRefreshedDerivedFields(panelRef))).runNow()
     }
 
     private def onSubmit(redirectOnSuccess: Boolean)(e: ReactEventFromInput): Callback =
