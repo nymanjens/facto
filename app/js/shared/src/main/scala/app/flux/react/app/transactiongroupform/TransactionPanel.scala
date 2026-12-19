@@ -91,17 +91,6 @@ private[transactiongroupform] final class TransactionPanel(implicit
         }
       )
       .renderBackend[Backend]
-      .componentWillMount($ =>
-        LogExceptionsCallback {
-          // Note: This is not strictly correct because we are using changing state from outside
-          // this component without listening to the tagsStore for changes. This is because being
-          // up-to-date is not really necessary but would introduce a lot of code.
-          tagsStoreFactory
-            .get()
-            .stateFuture
-            .map(state => $.modState(_.copy(allTags = state.tagToTransactionIds.keySet.toVector)).runNow())
-        }
-      )
       .componentDidMount($ => $.backend.didMount())
       .componentWillUnmount($ => $.backend.willUnmount())
       .build
@@ -284,6 +273,18 @@ private[transactiongroupform] final class TransactionPanel(implicit
     def didMount(): Callback = LogExceptionsCallback {
       isMounted = true
       updateAllDescriptionSuggestionsForCategory()
+
+      // Note: This is not strictly correct because we are using changing state from outside
+      // this component without listening to the tagsStore for changes. This is because being
+      // up-to-date is not really necessary but would introduce a lot of code.
+      tagsStoreFactory
+        .get()
+        .stateFuture
+        .map { state =>
+          if (isMounted) {
+            $.modState(_.copy(allTags = state.tagToTransactionIds.keySet.toVector)).runNow()
+          }
+        }
     }
 
     def willUnmount(): Callback = LogExceptionsCallback {
