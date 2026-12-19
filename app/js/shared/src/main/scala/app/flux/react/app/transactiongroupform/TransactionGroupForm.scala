@@ -5,6 +5,7 @@ import scala.scalajs.js
 import org.scalajs.dom.raw.ClipboardEvent
 import app.common.money.Currency
 import app.common.money.CurrencyValueManager
+import app.common.money.DatedMoney
 import app.common.money.ReferenceMoney
 import app.common.AttachmentFormatting
 import app.flux.action.AppActions
@@ -28,6 +29,7 @@ import hydro.common.JsLoggingUtils.LogExceptionsFuture
 import hydro.common.JsLoggingUtils.logExceptions
 import hydro.common.time.Clock
 import hydro.common.time.JavaTimeImplicits._
+import hydro.common.time.LocalDateTimes
 import hydro.common.ScalaUtils.ifThenOption
 import hydro.flux.action.Dispatcher
 import hydro.flux.react.uielements.Bootstrap
@@ -267,15 +269,26 @@ final class TransactionGroupForm(implicit
         case partial if partial.zeroSum => TotalFlowRestriction.ZeroSum
         case _                          => TotalFlowRestriction.AnyTotal
       }
+      val initialFlows = for (t <- props.groupPartial.transactions) yield {
+        DatedMoney(
+          cents = t.flowInCents,
+          currency = t.moneyReservoir.map(_.currency) getOrElse Currency.default,
+          date = t.transactionDate getOrElse LocalDateTimes.toStartOfDay(clock.now),
+        ).exchangedForReferenceCurrency()
+      }
+      val initialTotalFlow =
+        if (totalFlowRestriction == TotalFlowRestriction.ZeroSum) ReferenceMoney(0)
+        else initialFlows.sum
+      val initialTotalFlowExceptLast = initialFlows.dropRight(1).sum
       State(
         panelIndices = 0 until numberOfTransactions,
         flowFractions = (0 until numberOfTransactions).map(_ => 0.0),
         nextPanelIndex = numberOfTransactions,
-        // The following fields are updated by onFormChange() when the component is mounted
+        // The following fields are refreshed by onFormChange() when the component is mounted
         foreignCurrency = None,
         totalFlowRestriction = totalFlowRestriction,
-        totalFlow = ReferenceMoney(0),
-        totalFlowExceptLast = ReferenceMoney(0),
+        totalFlow = initialTotalFlow,
+        totalFlowExceptLast = initialTotalFlowExceptLast,
         attachments = props.groupPartial.transactions.flatMap(t => t.attachments).distinct,
         attachmentsPendingUpload = Seq(),
       )
