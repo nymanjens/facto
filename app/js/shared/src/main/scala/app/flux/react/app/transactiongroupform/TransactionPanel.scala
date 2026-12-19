@@ -138,10 +138,13 @@ private[transactiongroupform] final class TransactionPanel(implicit
   def ref(): Reference = new Reference(Ref.toScalaComponent(component))
 
   // **************** Private methods ****************//
-  private def selectableReservoirs(currentReservoir: MoneyReservoir = null): Seq[MoneyReservoir] = {
+  private def selectableReservoirs(
+      currentReservoir: MoneyReservoir = null,
+      defaultReservoir: Option[MoneyReservoir] = None,
+  ): Seq[MoneyReservoir] = {
     accountingConfig
       .moneyReservoirs(includeNullReservoir = false, includeHidden = true)
-      .filter(r => r == currentReservoir || !r.hidden) ++
+      .filter(r => r == currentReservoir || defaultReservoir.contains(r) || !r.hidden) ++
       Seq(MoneyReservoir.NullMoneyReservoir)
   }
 
@@ -450,7 +453,10 @@ private[transactiongroupform] final class TransactionPanel(implicit
                 inputClasses = extraProps.inputClasses ++ changedInputClasses(orig =>
                   moneyReservoirRef().value != Some(orig.moneyReservoir)
                 ),
-                options = selectableReservoirs(state.moneyReservoir),
+                options = selectableReservoirs(
+                  currentReservoir = state.moneyReservoir,
+                  defaultReservoir = props.defaultValues.moneyReservoir,
+                ),
                 valueToId = _.code,
                 valueToName = _.name,
                 listener = MoneyReservoirListener,
