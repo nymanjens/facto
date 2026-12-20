@@ -32,7 +32,8 @@ import hydro.common.time.LocalDateTimes
 import hydro.common.GuavaReplacement.Iterables.getOnlyElement
 import hydro.common.ScalaUtils.ifThenOption
 import hydro.flux.react.ReactVdomUtils.<<
-import hydro.flux.react.uielements.HalfPanel
+import hydro.flux.react.uielements.Bootstrap.Size
+import hydro.flux.react.uielements.Bootstrap.Variant
 import hydro.flux.react.uielements.input.InputBase
 import hydro.flux.react.uielements.input.bootstrap.SelectInput
 import hydro.flux.react.uielements.input.bootstrap.TextAreaInput
@@ -90,19 +91,8 @@ private[transactiongroupform] final class TransactionPanel(implicit
         }
       )
       .renderBackend[Backend]
-      .componentWillMount($ =>
-        LogExceptionsCallback {
-          $.backend.updateAllDescriptionSuggestionsForCategory()
-
-          // Note: This is not strictly correct because we are using changing state from outside
-          // this component without listening to the tagsStore for changes. This is because being
-          // up-to-date is not really necessary but would introduce a lot of code.
-          tagsStoreFactory
-            .get()
-            .stateFuture
-            .map(state => $.modState(_.copy(allTags = state.tagToTransactionIds.keySet.toVector)).runNow())
-        }
-      )
+      .componentDidMount($ => $.backend.didMount())
+      .componentWillUnmount($ => $.backend.willUnmount())
       .build
   }
 
@@ -112,11 +102,16 @@ private[transactiongroupform] final class TransactionPanel(implicit
       ref: Reference,
       title: String,
       defaultValues: Transaction.Partial,
+      originalTransaction: Option[Transaction] = None,
+      isNewInEditMode: Boolean = false,
       forceFlowValue: Option[ReferenceMoney],
       fractionToShow: Option[Double],
       showErrorMessages: Boolean,
       defaultPanel: Option[Proxy],
       focusOnMount: Boolean,
+      showMoveButtons: Boolean = false,
+      moveLeftCallback: Option[Callback] = None,
+      moveRightCallback: Option[Callback] = None,
       closeButtonCallback: Option[Callback],
       onFormChange: () => Unit,
   ): VdomElement = {
@@ -124,11 +119,16 @@ private[transactiongroupform] final class TransactionPanel(implicit
     val props = Props(
       title = title,
       defaultValues = defaultValues,
+      originalTransaction = originalTransaction,
+      isNewInEditMode = isNewInEditMode,
       forceFlowValue = forceFlowValue,
       fractionToShow = fractionToShow,
       showErrorMessages = showErrorMessages,
       defaultPanel = defaultPanel,
       focusOnMount = focusOnMount,
+      showMoveButtons = showMoveButtons,
+      moveLeftCallback = moveLeftCallback,
+      moveRightCallback = moveRightCallback,
       deleteButtonCallback = closeButtonCallback,
       onFormChange = onFormChange,
     )
@@ -138,20 +138,24 @@ private[transactiongroupform] final class TransactionPanel(implicit
   def ref(): Reference = new Reference(Ref.toScalaComponent(component))
 
   // **************** Private methods ****************//
-  private def selectableReservoirs(currentReservoir: MoneyReservoir = null): Seq[MoneyReservoir] = {
+  private def selectableReservoirs(
+      currentReservoir: MoneyReservoir = null,
+      defaultReservoir: Option[MoneyReservoir] = None,
+  ): Seq[MoneyReservoir] = {
     accountingConfig
       .moneyReservoirs(includeNullReservoir = false, includeHidden = true)
-      .filter(r => r == currentReservoir || !r.hidden) ++
+      .filter(r => r == currentReservoir || defaultReservoir.contains(r) || !r.hidden) ++
       Seq(MoneyReservoir.NullMoneyReservoir)
   }
 
   // **************** Public inner types ****************//
   final class Reference private[TransactionPanel] (private[TransactionPanel] val mutableRef: ThisMutableRef) {
-    def apply(): Proxy = new Proxy(() => mutableRef.get.asCallback.runNow())
+    def apply(): Proxy = new Proxy(key = mutableRef, () => mutableRef.get.asCallback.runNow())
   }
 
   final class Proxy private[TransactionPanel] (
-      private val maybeComponentFactory: () => Option[ThisComponentU]
+      val key: Any,
+      private val maybeComponentFactory: () => Option[ThisComponentU],
   ) {
     def rawTransactionDate: InputBase.Proxy[String] = fromBackendOrNull(_.rawTransactionDateRef())
     def rawConsumedDate: InputBase.Proxy[String] = fromBackendOrNull(_.rawConsumedDateRef())
@@ -238,16 +242,23 @@ private[transactiongroupform] final class TransactionPanel(implicit
   private case class Props(
       title: String,
       defaultValues: Transaction.Partial,
+      originalTransaction: Option[Transaction],
+      isNewInEditMode: Boolean,
       forceFlowValue: Option[ReferenceMoney],
       fractionToShow: Option[Double],
       showErrorMessages: Boolean,
       defaultPanel: Option[Proxy],
       focusOnMount: Boolean,
+      showMoveButtons: Boolean,
+      moveLeftCallback: Option[Callback],
+      moveRightCallback: Option[Callback],
       deleteButtonCallback: Option[Callback],
       onFormChange: () => Unit,
   )
 
   private class Backend(val $ : BackendScope[Props, State]) {
+
+    private var isMounted: Boolean = false
 
     val transactionDateRef = dateMappedInput.ref()
     val consumedDateRef = dateMappedInput.ref()
@@ -262,244 +273,383 @@ private[transactiongroupform] final class TransactionPanel(implicit
     val detailDescriptionRef = TextAreaInput.ref()
     val tagsRef = tagsInputWithDefault.ref()
 
+    def didMount(): Callback = LogExceptionsCallback {
+      isMounted = true
+      updateAllDescriptionSuggestionsForCategory()
+
+      // Note: This is not strictly correct because we are using changing state from outside
+      // this component without listening to the tagsStore for changes. This is because being
+      // up-to-date is not really necessary but would introduce a lot of code.
+      tagsStoreFactory
+        .get()
+        .stateFuture
+        .map { state =>
+          if (isMounted) {
+            $.modState(_.copy(allTags = state.tagToTransactionIds.keySet.toVector)).runNow()
+          }
+        }
+    }
+
+    def willUnmount(): Callback = LogExceptionsCallback {
+      isMounted = false
+    }
+
+    private def changedInputClasses(isChanged: Transaction => Boolean)(implicit props: Props): Seq[String] = {
+      if (isMounted && props.originalTransaction.exists(isChanged)) {
+        Seq("value-has-changed")
+      } else {
+        Seq()
+      }
+    }
+
     def render(props: Props, state: State) = logExceptions {
-      HalfPanel(title = <.span(props.title), closeButtonCallback = props.deleteButtonCallback)(
-        dateMappedInput(
-          ref = transactionDateRef,
-          defaultValue = state.transactionDate,
-          valueTransformer = new StringToLocalDateTime,
-          listener = TransactionDateListener,
-          delegateRefFactory = stringInputWithDefault.ref _,
-        ) { mappedExtraProps =>
-          stringInputWithDefault.forOption(
-            ref = mappedExtraProps.ref,
-            defaultValueProxy = props.defaultPanel.map(proxy => () => proxy.rawTransactionDate),
-            startWithDefault = props.defaultValues.isEmpty,
-            delegateRefFactory = TextInput.ref _,
-          ) { extraProps =>
-            TextInput(
-              ref = extraProps.ref,
-              name = "transaction-date",
-              label = i18n("app.date-payed"),
-              defaultValue = mappedExtraProps.defaultValue,
-              required = true,
-              showErrorMessage = props.showErrorMessages,
-              additionalValidator = mappedExtraProps.additionalValidator,
-              inputClasses = extraProps.inputClasses,
-              focusOnMount = props.focusOnMount,
-              autoComplete = false,
-              arrowHandler = new TextInput.ArrowHandler.DateHandler,
-              onBlurCanonicalize = value => DateStringConversions.stringToDate(value.trim).map(_.toString),
-            )
-          }
-        },
-        dateMappedInput(
-          ref = consumedDateRef,
-          defaultValue = props.defaultValues.consumedDate getOrElse LocalDateTimes.toStartOfDay(clock.now),
-          valueTransformer = new StringToLocalDateTime,
-          delegateRefFactory = stringInputWithDefault.ref _,
-          listener = AnythingChangedListener,
-        ) { mappedExtraProps =>
-          stringInputWithDefault(
-            ref = mappedExtraProps.ref,
-            defaultValueProxy = rawTransactionDateRef(),
-            delegateRefFactory = stringInputWithDefault.ref _,
-          ) { extraProps1 =>
-            stringInputWithDefault.forOption(
-              ref = extraProps1.ref,
-              defaultValueProxy = props.defaultPanel.map(proxy => () => proxy.rawConsumedDate),
-              startWithDefault = props.defaultValues.isEmpty,
-              delegateRefFactory = TextInput.ref _,
-            ) { extraProps2 =>
-              TextInput(
-                ref = extraProps2.ref,
-                name = "date-consumed",
-                label = i18n("app.date-consumed"),
-                defaultValue = mappedExtraProps.defaultValue,
-                required = true,
-                showErrorMessage = props.showErrorMessages,
-                additionalValidator = mappedExtraProps.additionalValidator,
-                inputClasses = extraProps1.inputClasses ++ extraProps2.inputClasses,
-                autoComplete = false,
-                arrowHandler = new TextInput.ArrowHandler.DateHandler,
-                onBlurCanonicalize = value => DateStringConversions.stringToDate(value.trim).map(_.toString),
-              )
-            }
-          }
-        },
-        <<.ifThen(props.defaultValues.issuer.isDefined && props.defaultValues.issuer.get != user) {
-          TextInput(
-            ref = issuerRef,
-            name = "issuer",
-            label = i18n("app.issuer"),
-            defaultValue = props.defaultValues.issuer.get.name,
-            disabled = true,
-          )
-        },
-        reservoirInputWithDefault.forOption(
-          ref = moneyReservoirRef,
-          defaultValueProxy = props.defaultPanel.map(proxy => () => proxy.moneyReservoir),
-          startWithDefault = props.defaultValues.isEmpty,
-          delegateRefFactory = reservoirSelectInput.ref _,
-        ) { extraProps =>
-          reservoirSelectInput(
-            ref = extraProps.ref,
-            name = "payed-with-to",
-            label = i18n("app.payed-with-to"),
-            defaultValue = state.moneyReservoir,
-            inputClasses = extraProps.inputClasses,
-            options = selectableReservoirs(state.moneyReservoir),
-            valueToId = _.code,
-            valueToName = _.name,
-            listener = MoneyReservoirListener,
-          )
-        },
-        <<.ifThen(accountingConfig.accounts.size > 1) {
-          accountInputWithDefault.forOption(
-            ref = beneficiaryAccountRef,
-            defaultValueProxy = props.defaultPanel.map(proxy => () => proxy.beneficiaryAccount),
-            startWithDefault = props.defaultValues.isEmpty,
-            directUserChangeOnly = true,
-            delegateRefFactory = accountSelectInput.ref _,
-          ) { extraProps =>
-            accountSelectInput(
-              ref = extraProps.ref,
-              name = "beneficiary",
-              label = i18n("app.beneficiary"),
-              defaultValue = state.beneficiaryAccount,
-              inputClasses = extraProps.inputClasses,
-              options = accountingConfig.personallySortedAccounts,
-              valueToId = _.code,
-              valueToName = _.longName,
-              listener = BeneficiaryAccountListener,
-            )
-          }
-        },
-        categoryInputWithDefault.forOption(
-          ref = categoryRef,
-          defaultValueProxy = props.defaultPanel.map(proxy => () => proxy.category),
-          startWithDefault = props.defaultValues.isEmpty,
-          directUserChangeOnly = true,
-          delegateRefFactory = categorySelectInput.ref _,
-        ) { extraProps =>
-          categorySelectInput(
-            ref = extraProps.ref,
-            name = "category",
-            label = i18n("app.category"),
-            defaultValue = props.defaultValues.category.filter(
-              state.beneficiaryAccount.categories.contains
-            ) getOrElse state.beneficiaryAccount.categories.head,
-            inputClasses = extraProps.inputClasses,
-            options = state.beneficiaryAccount.categories,
-            valueToId = _.code,
-            valueToName = category =>
-              if (category.helpText.isEmpty) category.name else s"${category.name} (${category.helpText})",
-            listener = AnythingChangedListener,
-          )
-        },
-        stringInputWithDefault.forOption(
-          ref = descriptionRef,
-          defaultValueProxy = props.defaultPanel.map(proxy => () => proxy.description),
-          startWithDefault = props.defaultValues.isEmpty,
-          delegateRefFactory = AutosuggestTextInput.ref _,
-        ) { extraProps =>
-          AutosuggestTextInput(
-            ref = extraProps.ref,
-            name = "description",
-            label = i18n("app.description"),
-            defaultValue = props.defaultValues.description,
-            required = true,
-            showErrorMessage = props.showErrorMessages,
-            inputClasses = extraProps.inputClasses,
-            suggestions = state.descriptionSuggestions,
-            onSuggestionsFetchRequested = value =>
-              $.modState(_.copy(descriptionSuggestions = getDescriptionSuggestions(value)))
-                .runNow(),
-            onSuggestionsClearRequested = () => $.modState(_.copy(descriptionSuggestions = Seq())).runNow(),
-            listener = AnythingChangedListener,
-          )
-        },
-        MoneyInput(
-          ref = flowRef,
-          name = "flow",
-          label = i18n("app.flow"),
-          defaultValue = props.defaultValues.flowInCents,
-          required = true,
-          showErrorMessage = props.showErrorMessages,
-          forceValue = props.forceFlowValue.map(
-            _.withDate(state.transactionDate)
-              .exchangedForCurrency(state.moneyReservoir.currency)
-              .cents
-          ),
-          currency = state.moneyReservoir.currency,
-          listener = AnythingChangedListener,
-          addon = cents =>
-            ifThenOption[VdomNode](state.moneyReservoir.currency.isForeign) {
-              <.span(
-                <.i(^.className := Currency.default.iconClass),
-                " ",
-                DatedMoney(
-                  cents,
-                  state.moneyReservoir.currency,
-                  state.transactionDate,
-                ).exchangedForReferenceCurrency().formatFloat,
-              )
-            } orElse props.fractionToShow.map { fraction =>
-              <.span(
-                f"${fraction * 100}%1.1f %%"
+      implicit val implicitProps: Props = props
+      <.div(
+        ^.className := (
+          if (props.isNewInEditMode) "transaction-panel-cell transaction-panel-added"
+          else "transaction-panel-cell"
+        ),
+        Bootstrap.Panel()(
+          Bootstrap.PanelHeading(
+            <.span(props.title),
+            <<.ifThen(props.showMoveButtons || props.deleteButtonCallback.isDefined) {
+              <.div(
+                ^.className := "pull-right transaction-panel-header-buttons",
+                <<.ifThen(props.showMoveButtons) {
+                  Bootstrap.ButtonGroup(
+                    Bootstrap.Button(variant = Variant.default, size = Size.xs)(
+                      ^.className := "move-transaction-left-button",
+                      ^.title := i18n("app.move-transaction-left"),
+                      ^.disabled := props.moveLeftCallback.isEmpty,
+                      ^^.ifDefined(props.moveLeftCallback)(cb => ^.onClick --> cb),
+                      Bootstrap.FontAwesomeIcon("arrow-left", fixedWidth = true),
+                    ),
+                    Bootstrap.Button(variant = Variant.default, size = Size.xs)(
+                      ^.className := "move-transaction-right-button",
+                      ^.title := i18n("app.move-transaction-right"),
+                      ^.disabled := props.moveRightCallback.isEmpty,
+                      ^^.ifDefined(props.moveRightCallback)(cb => ^.onClick --> cb),
+                      Bootstrap.FontAwesomeIcon("arrow-right", fixedWidth = true),
+                    ),
+                  )
+                },
+                <<.ifDefined(props.deleteButtonCallback) { closeCallback =>
+                  Bootstrap.Button(variant = Variant.default, size = Size.xs)(
+                    ^.className := "close-transaction-button",
+                    ^.onClick --> closeCallback,
+                    Bootstrap.FontAwesomeIcon("times", fixedWidth = true),
+                  )
+                },
               )
             },
+          ),
+          Bootstrap.PanelBody(
+            dateMappedInput(
+              ref = transactionDateRef,
+              defaultValue = state.transactionDate,
+              valueTransformer = new StringToLocalDateTime,
+              listener = TransactionDateListener,
+              delegateRefFactory = stringInputWithDefault.ref _,
+            ) { mappedExtraProps =>
+              stringInputWithDefault.forOption(
+                ref = mappedExtraProps.ref,
+                defaultSource = props.defaultPanel.map(proxy =>
+                  stringInputWithDefault.DefaultSource(
+                    key = proxy.key,
+                    proxyFactory = () => proxy.rawTransactionDate,
+                  )
+                ),
+                startWithDefault = props.defaultValues.isEmpty,
+                delegateRefFactory = TextInput.ref _,
+              ) { extraProps =>
+                TextInput(
+                  ref = extraProps.ref,
+                  name = "transaction-date",
+                  label = i18n("app.date-payed"),
+                  defaultValue = mappedExtraProps.defaultValue,
+                  required = true,
+                  showErrorMessage = props.showErrorMessages,
+                  additionalValidator = mappedExtraProps.additionalValidator,
+                  inputClasses = extraProps.inputClasses ++ changedInputClasses(orig =>
+                    transactionDateRef().value != Some(orig.transactionDate)
+                  ),
+                  focusOnMount = props.focusOnMount,
+                  autoComplete = false,
+                  arrowHandler = new TextInput.ArrowHandler.DateHandler,
+                  onBlurCanonicalize = value => DateStringConversions.stringToDate(value.trim).map(_.toString),
+                )
+              }
+            },
+            dateMappedInput(
+              ref = consumedDateRef,
+              defaultValue = props.defaultValues.consumedDate getOrElse state.transactionDate,
+              valueTransformer = new StringToLocalDateTime,
+              delegateRefFactory = stringInputWithDefault.ref _,
+              listener = AnythingChangedListener,
+            ) { mappedExtraProps =>
+              val consumedDateDefaultSources =
+                props.defaultPanel
+                  .map(proxy =>
+                    stringInputWithDefault.DefaultSource(
+                      key = ("default-panel-consumed-date", proxy.key),
+                      proxyFactory = () => proxy.rawConsumedDate,
+                    )
+                  )
+                  .toVector :+
+                  stringInputWithDefault.DefaultSource(
+                    key = "own-transaction-date",
+                    proxyFactory = () => rawTransactionDateRef(),
+                  )
+
+              stringInputWithDefault.forSources(
+                ref = mappedExtraProps.ref,
+                defaultSources = consumedDateDefaultSources,
+                startWithDefault = props.defaultPanel.isDefined && props.defaultValues.isEmpty,
+                delegateRefFactory = TextInput.ref _,
+              ) { extraProps =>
+                TextInput(
+                  ref = extraProps.ref,
+                  name = "date-consumed",
+                  label = i18n("app.date-consumed"),
+                  defaultValue = mappedExtraProps.defaultValue,
+                  required = true,
+                  showErrorMessage = props.showErrorMessages,
+                  additionalValidator = mappedExtraProps.additionalValidator,
+                  inputClasses = extraProps.inputClasses ++ changedInputClasses(orig =>
+                    consumedDateRef().value != Some(orig.consumedDate)
+                  ),
+                  autoComplete = false,
+                  arrowHandler = new TextInput.ArrowHandler.DateHandler,
+                  onBlurCanonicalize = value => DateStringConversions.stringToDate(value.trim).map(_.toString),
+                )
+              }
+            },
+            <<.ifThen(props.defaultValues.issuer.isDefined && props.defaultValues.issuer.get != user) {
+              TextInput(
+                ref = issuerRef,
+                name = "issuer",
+                label = i18n("app.issuer"),
+                defaultValue = props.defaultValues.issuer.get.name,
+                disabled = true,
+              )
+            },
+            reservoirInputWithDefault.forOption(
+              ref = moneyReservoirRef,
+              defaultSource = props.defaultPanel.map(proxy =>
+                reservoirInputWithDefault.DefaultSource(
+                  key = proxy.key,
+                  proxyFactory = () => proxy.moneyReservoir,
+                )
+              ),
+              startWithDefault = props.defaultValues.isEmpty,
+              delegateRefFactory = reservoirSelectInput.ref _,
+            ) { extraProps =>
+              reservoirSelectInput(
+                ref = extraProps.ref,
+                name = "payed-with-to",
+                label = i18n("app.payed-with-to"),
+                defaultValue = state.moneyReservoir,
+                inputClasses = extraProps.inputClasses ++ changedInputClasses(orig =>
+                  moneyReservoirRef().value != Some(orig.moneyReservoir)
+                ),
+                options = selectableReservoirs(
+                  currentReservoir = state.moneyReservoir,
+                  defaultReservoir = props.defaultValues.moneyReservoir,
+                ),
+                valueToId = _.code,
+                valueToName = _.name,
+                listener = MoneyReservoirListener,
+              )
+            },
+            <<.ifThen(accountingConfig.accounts.size > 1) {
+              accountInputWithDefault.forOption(
+                ref = beneficiaryAccountRef,
+                defaultSource = props.defaultPanel.map(proxy =>
+                  accountInputWithDefault.DefaultSource(
+                    key = proxy.key,
+                    proxyFactory = () => proxy.beneficiaryAccount,
+                  )
+                ),
+                startWithDefault = props.defaultValues.isEmpty,
+                directUserChangeOnly = true,
+                delegateRefFactory = accountSelectInput.ref _,
+              ) { extraProps =>
+                accountSelectInput(
+                  ref = extraProps.ref,
+                  name = "beneficiary",
+                  label = i18n("app.beneficiary"),
+                  defaultValue = state.beneficiaryAccount,
+                  inputClasses = extraProps.inputClasses ++ changedInputClasses(orig =>
+                    beneficiaryAccountRef().value != Some(orig.beneficiary)
+                  ),
+                  options = accountingConfig.personallySortedAccounts,
+                  valueToId = _.code,
+                  valueToName = _.longName,
+                  listener = BeneficiaryAccountListener,
+                )
+              }
+            },
+            categoryInputWithDefault.forOption(
+              ref = categoryRef,
+              defaultSource = props.defaultPanel.map(proxy =>
+                categoryInputWithDefault.DefaultSource(
+                  key = proxy.key,
+                  proxyFactory = () => proxy.category,
+                )
+              ),
+              startWithDefault = props.defaultValues.isEmpty,
+              directUserChangeOnly = true,
+              delegateRefFactory = categorySelectInput.ref _,
+            ) { extraProps =>
+              categorySelectInput(
+                ref = extraProps.ref,
+                name = "category",
+                label = i18n("app.category"),
+                defaultValue = props.defaultValues.category.filter(
+                  state.beneficiaryAccount.categories.contains
+                ) getOrElse state.beneficiaryAccount.categories.head,
+                inputClasses = extraProps.inputClasses ++ changedInputClasses(orig =>
+                  categoryRef().value != Some(orig.category)
+                ),
+                options = state.beneficiaryAccount.categories,
+                valueToId = _.code,
+                valueToName = category =>
+                  if (category.helpText.isEmpty) category.name
+                  else s"${category.name} (${category.helpText})",
+                listener = AnythingChangedListener,
+              )
+            },
+            stringInputWithDefault.forOption(
+              ref = descriptionRef,
+              defaultSource = props.defaultPanel.map(proxy =>
+                stringInputWithDefault.DefaultSource(
+                  key = proxy.key,
+                  proxyFactory = () => proxy.description,
+                )
+              ),
+              startWithDefault = props.defaultValues.isEmpty,
+              delegateRefFactory = AutosuggestTextInput.ref _,
+            ) { extraProps =>
+              AutosuggestTextInput(
+                ref = extraProps.ref,
+                name = "description",
+                label = i18n("app.description"),
+                defaultValue = props.defaultValues.description,
+                required = true,
+                showErrorMessage = props.showErrorMessages,
+                inputClasses = extraProps.inputClasses ++ changedInputClasses(orig =>
+                  descriptionRef().value != Some(orig.description)
+                ),
+                suggestions = state.descriptionSuggestions,
+                onSuggestionsFetchRequested = value =>
+                  $.modState(_.copy(descriptionSuggestions = getDescriptionSuggestions(value)))
+                    .runNow(),
+                onSuggestionsClearRequested =
+                  () => $.modState(_.copy(descriptionSuggestions = Seq())).runNow(),
+                listener = AnythingChangedListener,
+              )
+            },
+            MoneyInput(
+              ref = flowRef,
+              name = "flow",
+              label = i18n("app.flow"),
+              defaultValue = props.defaultValues.flowInCents,
+              required = true,
+              showErrorMessage = props.showErrorMessages,
+              inputClasses = changedInputClasses(orig =>
+                if (orig.flowInCents == 0) flowRef().value.isDefined
+                else flowRef().value != Some(orig.flowInCents)
+              ),
+              forceValue = props.forceFlowValue.map(
+                _.withDate(state.transactionDate)
+                  .exchangedForCurrency(state.moneyReservoir.currency)
+                  .cents
+              ),
+              currency = state.moneyReservoir.currency,
+              listener = AnythingChangedListener,
+              addon = cents =>
+                ifThenOption[VdomNode](state.moneyReservoir.currency.isForeign) {
+                  <.span(
+                    <.i(^.className := Currency.default.iconClass),
+                    " ",
+                    DatedMoney(
+                      cents,
+                      state.moneyReservoir.currency,
+                      state.transactionDate,
+                    ).exchangedForReferenceCurrency().formatFloat,
+                  )
+                } orElse props.fractionToShow.map { fraction =>
+                  <.span(
+                    f"${fraction * 100}%1.1f %%"
+                  )
+                },
+            ),
+            TextAreaInput(
+              ref = detailDescriptionRef,
+              name = "more-info",
+              label = i18n("app.more-info"),
+              defaultValue = props.defaultValues.detailDescription,
+              showErrorMessage = props.showErrorMessages,
+              inputClasses =
+                changedInputClasses(orig => detailDescriptionRef().value != Some(orig.detailDescription)),
+              listener = AnythingChangedListener,
+            ),
+            tagsInputWithDefault.forOption(
+              ref = tagsRef,
+              defaultSource = props.defaultPanel.map(proxy =>
+                tagsInputWithDefault.DefaultSource(
+                  key = proxy.key,
+                  proxyFactory = () => proxy.tags,
+                )
+              ),
+              startWithDefault = props.defaultValues.isEmpty,
+              delegateRefFactory = TagInput.ref _,
+            ) { extraProps =>
+              TagInput(
+                ref = extraProps.ref,
+                name = "tags",
+                label = i18n("app.tags"),
+                suggestions = state.allTags,
+                showErrorMessage = props.showErrorMessages,
+                additionalValidator = _.forall(Tags.isValidTag),
+                defaultValue = props.defaultValues.tags,
+                inputClasses =
+                  extraProps.inputClasses ++ changedInputClasses(orig => tagsRef().value != Some(orig.tags)),
+                listener = AnythingChangedListener,
+              )
+            },
+          ),
         ),
-        TextAreaInput(
-          ref = detailDescriptionRef,
-          name = "more-info",
-          label = i18n("app.more-info"),
-          defaultValue = props.defaultValues.detailDescription,
-          showErrorMessage = props.showErrorMessages,
-          listener = AnythingChangedListener,
-        ),
-        tagsInputWithDefault.forOption(
-          ref = tagsRef,
-          defaultValueProxy = props.defaultPanel.map(proxy => () => proxy.tags),
-          startWithDefault = props.defaultValues.isEmpty,
-          delegateRefFactory = TagInput.ref _,
-        ) { extraProps =>
-          TagInput(
-            ref = extraProps.ref,
-            name = "tags",
-            label = i18n("app.tags"),
-            suggestions = state.allTags,
-            showErrorMessage = props.showErrorMessages,
-            additionalValidator = _.forall(Tags.isValidTag),
-            defaultValue = props.defaultValues.tags,
-            inputClasses = extraProps.inputClasses,
-            listener = AnythingChangedListener,
-          )
-        },
       )
     }
 
     def updateAllDescriptionSuggestionsForCategory(): Unit = async {
-      val category = categoryRef().value.get
-      val allSuggestions = $.state.runNow().allDescriptionSuggestionsForCategory
-      if (allSuggestions.isEmpty || allSuggestions.get.category != category) {
-        val transactions = await(
-          entityAccess
-            .newQuery[Transaction]()
-            .filter(ModelFields.Transaction.categoryCode === category.code)
-            .sort(AppDbQuerySorting.Transaction.deterministicallyByCreateDate.reversed)
-            .limit(300)
-            .data()
-        )
-        // Only update if category is still the same
-        if (categoryRef().value.get == category) {
-          val suggestions = transactions.toStream.map(_.description).distinct.toVector
-          $.modState(
-            _.copy(
-              allDescriptionSuggestionsForCategory = Some(State.CategoryAndSuggestions(category, suggestions))
-            )
-          )
-            .runNow()
+      if (isMounted) {
+        categoryRef().value match {
+          case Some(category) =>
+            val allSuggestions = $.state.runNow().allDescriptionSuggestionsForCategory
+            if (allSuggestions.isEmpty || allSuggestions.get.category != category) {
+              val transactions = await(
+                entityAccess
+                  .newQuery[Transaction]()
+                  .filter(ModelFields.Transaction.categoryCode === category.code)
+                  .sort(AppDbQuerySorting.Transaction.deterministicallyByCreateDate.reversed)
+                  .limit(300)
+                  .data()
+              )
+              // Only update if still mounted and category is still the same
+              if (isMounted && categoryRef().value.contains(category)) {
+                val suggestions = transactions.toStream.map(_.description).distinct.toVector
+                $.modState(
+                  _.copy(
+                    allDescriptionSuggestionsForCategory =
+                      Some(State.CategoryAndSuggestions(category, suggestions))
+                  )
+                )
+                  .runNow()
+              }
+            }
+          case None =>
         }
       }
     }
@@ -507,13 +657,16 @@ private[transactiongroupform] final class TransactionPanel(implicit
       if (enteredValue.length < 2) {
         Seq()
       } else {
-        val category = categoryRef().value.get
-        val allSuggestions = $.state.runNow().allDescriptionSuggestionsForCategory
-        if (allSuggestions.isDefined && allSuggestions.get.category == category) {
-          val enteredValueLower = enteredValue.toLowerCase
-          allSuggestions.get.suggestions.filter(_.toLowerCase contains enteredValueLower)
-        } else {
-          Seq()
+        categoryRef().value match {
+          case Some(category) =>
+            val allSuggestions = $.state.runNow().allDescriptionSuggestionsForCategory
+            if (allSuggestions.isDefined && allSuggestions.get.category == category) {
+              val enteredValueLower = enteredValue.toLowerCase
+              allSuggestions.get.suggestions.filter(_.toLowerCase contains enteredValueLower)
+            } else {
+              Seq()
+            }
+          case None => Seq()
         }
       }
     }
@@ -542,7 +695,9 @@ private[transactiongroupform] final class TransactionPanel(implicit
         // Schedule in future because querying the values of TransactionPanel.Proxy would yield
         // outdated values at the moment.
         anythingChangedQueue.execute {
-          $.props.runNow().onFormChange()
+          if (isMounted) {
+            $.props.runNow().onFormChange()
+          }
         }
 
         updateAllDescriptionSuggestionsForCategory()

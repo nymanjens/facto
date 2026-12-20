@@ -127,7 +127,10 @@ object TagInput {
             handleDrag = handleDrag(_, _, _),
             delimiters = Seq(KeyCode.Enter, KeyCode.Tab, KeyCode.Space, /* comma */ 188, /* dot */ 190),
             minQueryLength = 1,
-            classNames = Map("tagInputField" -> "form-control"),
+            classNames = Map(
+              "tag" -> props.inputClasses.mkString(" "),
+              "tagInputField" -> ("form-control" +: props.inputClasses).mkString(" "),
+            ),
           ),
           <<.ifDefined(errorMessage) { msg =>
             <.span(^.className := "help-block", msg)

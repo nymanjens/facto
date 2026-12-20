@@ -3,13 +3,9 @@ package app.flux.react.app.transactiongroupform
 import hydro.common.I18n
 import hydro.common.JsLoggingUtils.logExceptions
 import hydro.flux.react.uielements.Bootstrap
-import hydro.flux.react.uielements.Bootstrap.Size
 import hydro.flux.react.uielements.Bootstrap.Variant
-import hydro.flux.react.uielements.HalfPanel
 import japgolly.scalajs.react._
 import japgolly.scalajs.react.vdom.html_<^._
-
-import scala.collection.immutable.Seq
 
 private[transactiongroupform] final class AddTransactionPanel(implicit i18n: I18n) {
 
@@ -17,25 +13,28 @@ private[transactiongroupform] final class AddTransactionPanel(implicit i18n: I18
     .builder[Props](getClass.getSimpleName)
     .renderP((_, props) =>
       logExceptions {
-        HalfPanel(
-          title = <.span(i18n("app.new-transaction")),
-          panelClasses = Seq("add-transaction-button-holder"),
-        )(
-          <.table(
-            <.tbody(
-              <.tr(
-                <.td(
-                  Bootstrap.Button(Variant.primary)(
-                    ^.className := "btn-huge add-transaction-button",
-                    ^.onClick --> props.onClick,
-                    Bootstrap.Glyphicon("plus")(
-                      ^.aria.hidden := true
-                    ),
+        <.div(
+          ^.className := "transaction-panel-cell add-transaction-button-holder",
+          Bootstrap.Panel()(
+            Bootstrap.PanelHeading(<.span(i18n("app.new-transaction"))),
+            Bootstrap.PanelBody(
+              <.table(
+                <.tbody(
+                  <.tr(
+                    <.td(
+                      Bootstrap.Button(Variant.primary)(
+                        ^.className := "btn-huge add-transaction-button",
+                        ^.onClick --> props.onClick,
+                        Bootstrap.Glyphicon("plus")(
+                          ^.aria.hidden := true
+                        ),
+                      )
+                    )
                   )
                 )
               )
-            )
-          )
+            ),
+          ),
         )
       }
     )

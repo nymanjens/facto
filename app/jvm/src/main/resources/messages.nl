@@ -33,6 +33,7 @@ app.error.noReservoir.atLeast2=Minstens twee inboekingen vereist bij fictieve ov
 app.error.noReservoir.zeroSum=De som van de bedragen bij een fictieve overschrijving moet 0 zijn
 app.error.noReservoir.notAllTheSame=Fictieve overschrijving moet voor ofwel alle ofwel geen enkele inboeking geselecteerd worden
 app.error.foreignReservoirInFuture=Er is een betaaldatum gedefiniëerd in de toekomst bij een buitenlandse munteenheid
+app.error.attachmentsStillUploading=Wacht tot alle bijlagen zijn geüpload
 app.error.duplicateTransactionGroup=Er is al een identieke inboeking. Als dit de bedoeling is, kan deze check overgeslagen worden door iets unieks toe te voegen aan "Meer info".
 
 app.user-profile=Profiel
@@ -182,3 +183,6 @@ app.add-tag=Tag toevoegen
 app.tag=Tag
 app.aggregate-by-month=Samenvoegen per maand
 app.aggregate-by-year=Samenvoegen per jaar
+app.move-transaction-left=Naar links verplaatsen
+app.move-transaction-right=Naar rechts verplaatsen
+app.confirm-close-unsaved-changes=Er zijn niet-opgeslagen wijzigingen. Weet u zeker dat u wilt sluiten?

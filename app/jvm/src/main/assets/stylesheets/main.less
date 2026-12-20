@@ -171,6 +171,10 @@ table.entries-list-table {
     right: 50px;
     z-index: 9999906;
   }
+
+  .page-header {
+    padding-right: 45px;
+  }
 }
 
 /****** tooltips ******/
@@ -268,21 +272,69 @@ table.entries-list-table {
       }
     }
   }
+  .transaction-panels-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    column-gap: 30px;
+
+    @media (min-width: 1200px) {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    @media (min-width: 1900px) {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .transaction-panel-cell {
+      min-width: 0;
+    }
+    .transaction-panel-header-buttons {
+      .close-transaction-button {
+        margin-left: 6px;
+      }
+    }
+  }
   .add-transaction-button-holder {
-      .panel-body {
-          height: 350px;
+    display: flex;
+    flex-direction: column;
+    .panel {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+    }
+    .panel-body {
+      flex: 1;
+      min-height: 350px;
+      display: flex;
+      flex-direction: column;
+    }
+    table {
+      width: 100%;
+      flex: 1;
+      td {
+        vertical-align: middle;
+        text-align: center;
       }
-      table {
-          width: 100%;
-          height: 100%;
-          td {
-              vertical-align: middle;
-              text-align: center;
-          }
-      }
+    }
   }
   .bound-until-change {
-      background-color: #EFE;
+      background-color: #EFE !important;
+  }
+  .value-has-changed {
+    border-color: #2776f5 !important;
+    box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.075), 0 0 3px rgba(26, 75, 140, 0.45);
+  }
+  .has-error .value-has-changed {
+    border-color: #a94442 !important;
+    box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.075), 0 0 3px rgba(169, 68, 66, 0.45);
+  }
+  .transaction-panel-added {
+    .panel {
+      border-color: #2776f5;
+      > .panel-heading {
+        border-color: #2776f5;
+      }
+    }
   }
 
   .attachments {
@@ -290,6 +342,13 @@ table.entries-list-table {
     padding-bottom: 20px;
     padding-left: 30px;
     .attachment {
+      &.value-has-changed {
+        width: fit-content;
+        border: 1px solid #2776f5;
+        border-radius: 4px;
+        padding: 2px 6px;
+        margin-bottom: 4px;
+      }
       a:hover, a:hover * {
         cursor: pointer;
       }

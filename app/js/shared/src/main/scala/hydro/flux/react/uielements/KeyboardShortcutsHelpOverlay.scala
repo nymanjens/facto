@@ -4,6 +4,7 @@ import hydro.flux.react.HydroReactComponent
 import hydro.jsfacades.Mousetrap
 import japgolly.scalajs.react._
 import japgolly.scalajs.react.vdom.html_<^._
+import org.scalajs.dom
 
 import scala.collection.immutable.Seq
 import scala.scalajs.js
@@ -22,8 +23,19 @@ final class KeyboardShortcutsHelpOverlay extends HydroReactComponent {
   protected case class Props(shortcuts: Seq[(String, Seq[(String, String)])])
   protected case class State(isVisible: Boolean = false)
 
-  protected class Backend($ : BackendScope[Props, State]) extends BackendBase($) with WillMount {
+  protected class Backend($ : BackendScope[Props, State])
+      extends BackendBase($)
+      with WillMount
+      with WillUnmount {
     var isVisibleCurrently: Boolean = false
+
+    private val onEscapeKeyDown: js.Function1[dom.KeyboardEvent, Unit] = e => {
+      if (isVisibleCurrently && (e.key == "Escape" || e.keyCode == 27)) {
+        e.preventDefault()
+        e.stopPropagation()
+        hideOverlay().runNow()
+      }
+    }
 
     override def willMount(props: Props, state: State): Callback = Callback {
       KeyboardShortcutsHelpOverlay.registerToggleCallback(() => {
@@ -39,15 +51,11 @@ final class KeyboardShortcutsHelpOverlay extends HydroReactComponent {
           $.modState(s => s.copy(isVisible = isVisibleCurrently)).runNow()
         },
       )
-      Mousetrap.bindGlobal(
-        "esc",
-        e => {
-          if (isVisibleCurrently) {
-            e.preventDefault()
-            hideOverlay().runNow()
-          }
-        },
-      )
+      dom.window.addEventListener("keydown", onEscapeKeyDown, useCapture = true)
+    }
+
+    override def willUnmount(props: Props, state: State): Callback = Callback {
+      dom.window.removeEventListener("keydown", onEscapeKeyDown, useCapture = true)
     }
 
     override def render(props: Props, state: State): VdomElement = {

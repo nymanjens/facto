@@ -5,6 +5,7 @@ import scala.scalajs.js
 import org.scalajs.dom.raw.ClipboardEvent
 import app.common.money.Currency
 import app.common.money.CurrencyValueManager
+import app.common.money.DatedMoney
 import app.common.money.ReferenceMoney
 import app.common.AttachmentFormatting
 import app.flux.action.AppActions
@@ -19,15 +20,20 @@ import app.models.access.AppJsEntityAccess
 import app.models.accounting.Transaction
 import app.models.accounting.TransactionGroup
 import app.models.accounting.config.Account
+import app.models.accounting.config.Category
 import app.models.accounting.config.Config
+import app.models.accounting.config.MoneyReservoir
 import app.models.accounting.Transaction.Attachment
 import app.models.user.User
+import hydro.common.BrowserUtils
 import hydro.common.I18n
 import hydro.common.JsLoggingUtils.LogExceptionsCallback
 import hydro.common.JsLoggingUtils.LogExceptionsFuture
 import hydro.common.JsLoggingUtils.logExceptions
 import hydro.common.time.Clock
 import hydro.common.time.JavaTimeImplicits._
+import hydro.common.time.LocalDateTime
+import hydro.common.time.LocalDateTimes
 import hydro.common.ScalaUtils.ifThenOption
 import hydro.flux.action.Dispatcher
 import hydro.flux.react.uielements.Bootstrap
@@ -267,15 +273,27 @@ final class TransactionGroupForm(implicit
         case partial if partial.zeroSum => TotalFlowRestriction.ZeroSum
         case _                          => TotalFlowRestriction.AnyTotal
       }
+      val initialFlows = for (t <- props.groupPartial.transactions) yield {
+        DatedMoney(
+          cents = t.flowInCents,
+          currency = t.moneyReservoir.map(_.currency) getOrElse Currency.default,
+          date = t.transactionDate getOrElse LocalDateTimes.toStartOfDay(clock.now),
+        ).exchangedForReferenceCurrency()
+      }
+      val initialTotalFlow =
+        if (totalFlowRestriction == TotalFlowRestriction.ZeroSum) ReferenceMoney(0)
+        else initialFlows.sum
+      val initialTotalFlowExceptLast = initialFlows.dropRight(1).sum
       State(
         panelIndices = 0 until numberOfTransactions,
         flowFractions = (0 until numberOfTransactions).map(_ => 0.0),
         nextPanelIndex = numberOfTransactions,
-        // The following fields are updated by onFormChange() when the component is mounted
+        // The following fields are refreshed by onFormChange() when the component is mounted
         foreignCurrency = None,
+        foreignCurrencyDate = None,
         totalFlowRestriction = totalFlowRestriction,
-        totalFlow = ReferenceMoney(0),
-        totalFlowExceptLast = ReferenceMoney(0),
+        totalFlow = initialTotalFlow,
+        totalFlowExceptLast = initialTotalFlowExceptLast,
         attachments = props.groupPartial.transactions.flatMap(t => t.attachments).distinct,
         attachmentsPendingUpload = Seq(),
       )
@@ -300,6 +318,7 @@ final class TransactionGroupForm(implicit
       showErrorMessages: Boolean = false,
       globalErrorMessage: Option[String] = None,
       foreignCurrency: Option[Currency],
+      foreignCurrencyDate: Option[LocalDateTime],
       totalFlowRestriction: TotalFlowRestriction,
       totalFlow: ReferenceMoney,
       totalFlowExceptLast: ReferenceMoney,
@@ -311,27 +330,47 @@ final class TransactionGroupForm(implicit
         panelIndices = panelIndices :+ nextPanelIndex,
         flowFractions = flowFractions :+ 0.0,
         nextPanelIndex = nextPanelIndex + 1,
-      ).withRefreshedFlowFractions(panelRef)
+      ).withRefreshedDerivedFields(panelRef)
     }
 
     def minusPanelIndex(index: Int, panelRef: Int => transactionPanel.Reference): State = {
+      require(panelIndices.size > 1, "Cannot remove the only transaction panel")
       val newPanelIndices = panelIndices.filter(_ != index)
       var newState = copy(panelIndices = newPanelIndices)
       if (newPanelIndices.size == 1 && totalFlowRestriction == TotalFlowRestriction.ZeroSum) {
         newState = newState.copy(totalFlowRestriction = TotalFlowRestriction.AnyTotal)
       }
-      newState.withRefreshedFlowFractions(panelRef)
+      newState.withRefreshedDerivedFields(panelRef)
     }
 
-    def withRefreshedFlowFractions(panelRef: Int => transactionPanel.Reference): State = {
-      val flows = for (panelIndex <- panelIndices) yield {
-        val datedMoney = panelRef(panelIndex).apply().flowValueOrDefault
-        datedMoney.exchangedForReferenceCurrency()
+    def movePanel(fromPosition: Int, toPosition: Int, panelRef: Int => transactionPanel.Reference): State = {
+      require(fromPosition >= 0 && fromPosition < panelIndices.size)
+      require(toPosition >= 0 && toPosition < panelIndices.size)
+      val panelToMove = panelIndices(fromPosition)
+      val withoutPanel = panelIndices.take(fromPosition) ++ panelIndices.drop(fromPosition + 1)
+      val newPanelIndices =
+        withoutPanel.take(toPosition) ++ Seq(panelToMove) ++ withoutPanel.drop(toPosition)
+      copy(panelIndices = newPanelIndices).withRefreshedDerivedFields(panelRef)
+    }
+
+    def withRefreshedDerivedFields(panelRef: Int => transactionPanel.Reference): State = {
+      val datedMoneys = for (panelIndex <- panelIndices) yield {
+        panelRef(panelIndex).apply().flowValueOrDefault
       }
+      val flows = datedMoneys.map(_.exchangedForReferenceCurrency())
+      val foreignDatedMoney = datedMoneys.find(_.currency.isForeign)
+
       val sumOfFlow = flows.sum
-      copy(
-        flowFractions = flows.map(flow => if (sumOfFlow.isZero) 0.0 else flow.toDouble / sumOfFlow.toDouble)
+      var newState = copy(
+        foreignCurrency = foreignDatedMoney.map(_.currency),
+        foreignCurrencyDate = foreignDatedMoney.map(_.date),
+        totalFlowExceptLast = flows.dropRight(1).sum,
+        flowFractions = flows.map(flow => if (sumOfFlow.isZero) 0.0 else flow.toDouble / sumOfFlow.toDouble),
       )
+      if (newState.totalFlowRestriction == TotalFlowRestriction.AnyTotal) {
+        newState = newState.copy(totalFlow = sumOfFlow)
+      }
+      newState
     }
 
     def containsAttachment(pendingAttachment: State.AttachmentPendingUpload): Boolean = {
@@ -361,16 +400,54 @@ final class TransactionGroupForm(implicit
     private val _panelRefs: mutable.Buffer[transactionPanel.Reference] =
       mutable.Buffer(transactionPanel.ref())
 
+    private var isMounted: Boolean = false
+    private var uploadGeneration: Int = 0
+    private var initialFormValues: Option[FormValues] = None
+
     private val onPasteEventListener: js.Function1[ClipboardEvent, Unit] = e => onPasteEvent(e)
+    private val onKeyDownEventListener: js.Function1[dom.KeyboardEvent, Unit] = e =>
+      logExceptions {
+        if (!e.defaultPrevented) {
+          val isEscape = e.key == "Escape" || e.keyCode == 27
+          val isPrimaryCtrl =
+            if (BrowserUtils.isMacOsX) e.metaKey || e.ctrlKey else e.ctrlKey && !e.metaKey
+          val isCtrlEnter =
+            isPrimaryCtrl && !e.altKey && !e.shiftKey && (e.key == "Enter" || e.keyCode == 13)
+          if (isEscape) {
+            if (hasUnsavedChanges && !dom.window.confirm(i18n("app.confirm-close-unsaved-changes"))) {
+              e.preventDefault()
+              e.stopImmediatePropagation()
+            }
+          } else if (isCtrlEnter) {
+            e.preventDefault()
+            e.stopImmediatePropagation()
+            submitForm(redirectOnSuccess = true)
+          }
+        }
+      }
+    private val onBeforeUnloadEventListener: js.Function1[dom.BeforeUnloadEvent, Unit] = e =>
+      logExceptions {
+        if (hasUnsavedChanges) {
+          e.preventDefault()
+          e.asInstanceOf[js.Dynamic].returnValue = ""
+        }
+      }
 
     override def didMount(props: Props, state: State): Callback = {
+      isMounted = true
       dom.window.addEventListener("paste", onPasteEventListener)
+      dom.document.addEventListener("keydown", onKeyDownEventListener, useCapture = true)
+      dom.window.addEventListener("beforeunload", onBeforeUnloadEventListener)
       onFormChange()
+      initialFormValues = Some(currentFormValues($.state.runNow()))
       Callback.empty
     }
 
     override def willUnmount(props: Props, state: State): Callback = {
+      isMounted = false
       dom.window.removeEventListener("paste", onPasteEventListener)
+      dom.document.removeEventListener("keydown", onKeyDownEventListener, useCapture = true)
+      dom.window.removeEventListener("beforeunload", onBeforeUnloadEventListener)
       Callback.empty
     }
 
@@ -425,6 +502,7 @@ final class TransactionGroupForm(implicit
                     if (state.totalFlowRestriction == TotalFlowRestriction.ChooseTotal) None
                     else Some(state.totalFlow),
                   foreignCurrency = state.foreignCurrency,
+                  exchangeRateDate = state.foreignCurrencyDate,
                   onChange = updateTotalFlow,
                 ),
                 totalFlowRestrictionInput(
@@ -442,13 +520,29 @@ final class TransactionGroupForm(implicit
           )
         },
         <<.ifThen(state.attachments.nonEmpty || state.attachmentsPendingUpload.nonEmpty) {
+          val originalAttachments = props.operationMeta match {
+            case OperationMeta.Edit(_, originalTransactions) =>
+              Some(originalTransactions.flatMap(_.attachments).toSet)
+            case OperationMeta.AddNew => None
+          }
           <.div(
             ^.className := "attachments", {
-              for (attachment <- state.attachments)
-                yield attachmentDiv(attachment.filename, attachment.fileSizeBytes, attachment)
+              for (attachment <- state.attachments) yield {
+                val isNewInEditMode = originalAttachments.exists(!_.contains(attachment))
+                attachmentDiv(
+                  attachment.filename,
+                  attachment.fileSizeBytes,
+                  attachment,
+                  highlightChanged = isNewInEditMode,
+                )
+              }
             }.toVdomArray, {
               for (attachment <- state.attachmentsPendingUpload)
-                yield attachmentDiv(attachment.filename, attachment.fileSizeBytes)
+                yield attachmentDiv(
+                  attachment.filename,
+                  attachment.fileSizeBytes,
+                  highlightChanged = originalAttachments.isDefined,
+                )
             }.toVdomArray,
           )
         },
@@ -456,50 +550,68 @@ final class TransactionGroupForm(implicit
           ^.key := "main-form",
           ^.encType := "multipart/form-data",
           Bootstrap.Row(
-            <.div(
-              ^.className := "transaction-group-form",
-              (for ((panelIndex, i) <- state.panelIndices.zipWithIndex) yield {
-                val firstPanel = panelIndex == state.panelIndices.head
-                val lastPanel = panelIndex == state.panelIndices.last
-                val transactionPartial = props.groupPartial.transactions match {
-                  case transactions if panelIndex < transactions.size =>
-                    transactions.apply(panelIndex)
-                  case _ => Transaction.Partial.empty
-                }
-                transactionPanel(
-                  key = panelIndex,
-                  ref = panelRef(panelIndex),
-                  title = i18n("app.transaction") + " " + (i + 1),
-                  defaultValues = transactionPartial,
-                  forceFlowValue = if (lastPanel && state.totalFlowRestriction.userSetsTotal) {
-                    Some(state.totalFlow - state.totalFlowExceptLast)
-                  } else {
-                    None
-                  },
-                  fractionToShow = ifThenOption(
-                    state.panelIndices.size >= 2 && !state.foreignCurrency.isDefined && !state.totalFlow.isZero
-                  ) {
-                    state.flowFractions(i)
-                  },
-                  showErrorMessages = state.showErrorMessages,
-                  defaultPanel =
-                    if (firstPanel) None else Some(panelRef(panelIndex = state.panelIndices.head)()),
-                  focusOnMount = firstPanel,
-                  closeButtonCallback = if (firstPanel) None else Some(removeTransactionPanel(panelIndex)),
-                  onFormChange = this.onFormChange _,
-                )
-              }).toVdomArray,
-              addTransactionPanel(onClick = addTransactionPanelCallback),
+            Bootstrap.Col(lg = 12)(
+              <.div(
+                ^.className := "transaction-panels-grid",
+                (for ((panelIndex, i) <- state.panelIndices.zipWithIndex) yield {
+                  val firstPanel = panelIndex == state.panelIndices.head
+                  val lastPanel = panelIndex == state.panelIndices.last
+                  val transactionPartial = props.groupPartial.transactions match {
+                    case transactions if panelIndex < transactions.size =>
+                      transactions.apply(panelIndex)
+                    case _ => Transaction.Partial.empty
+                  }
+                  val originalTransaction = props.operationMeta match {
+                    case OperationMeta.Edit(_, transactions) if panelIndex < transactions.size =>
+                      Some(transactions(panelIndex))
+                    case _ => None
+                  }
+                  val isNewInEditMode =
+                    props.operationMeta.isInstanceOf[OperationMeta.Edit] && originalTransaction.isEmpty
+                  transactionPanel(
+                    key = panelIndex,
+                    ref = panelRef(panelIndex),
+                    title = i18n("app.transaction") + " " + (i + 1),
+                    defaultValues = transactionPartial,
+                    originalTransaction = originalTransaction,
+                    isNewInEditMode = isNewInEditMode,
+                    forceFlowValue = if (lastPanel && state.totalFlowRestriction.userSetsTotal) {
+                      Some(state.totalFlow - state.totalFlowExceptLast)
+                    } else {
+                      None
+                    },
+                    fractionToShow = ifThenOption(
+                      state.panelIndices.size >= 2 && !state.foreignCurrency.isDefined && !state.totalFlow.isZero
+                    ) {
+                      state.flowFractions(i)
+                    },
+                    showErrorMessages = state.showErrorMessages,
+                    defaultPanel =
+                      if (firstPanel) None else Some(panelRef(panelIndex = state.panelIndices.head)()),
+                    focusOnMount = firstPanel,
+                    showMoveButtons = state.panelIndices.size > 1,
+                    moveLeftCallback = if (i > 0) Some(moveTransactionPanel(i, i - 1)) else None,
+                    moveRightCallback =
+                      if (i < state.panelIndices.size - 1) Some(moveTransactionPanel(i, i + 1)) else None,
+                    closeButtonCallback =
+                      if (state.panelIndices.size <= 1) None else Some(removeTransactionPanel(panelIndex)),
+                    onFormChange = this.onFormChange _,
+                  )
+                }).toVdomArray,
+                addTransactionPanel(onClick = addTransactionPanelCallback),
+              )
             ),
             Bootstrap.FormGroup(
               Bootstrap.Col(sm = 10, smOffset = 2)(
                 Bootstrap.Button(tpe = "submit")(
+                  ^.disabled := state.attachmentsPendingUpload.nonEmpty,
                   ^.onClick ==> onSubmit(redirectOnSuccess = true),
                   i18n("app.submit"),
                 ),
                 " ",
                 <<.ifThen(props.operationMeta == OperationMeta.AddNew) {
                   Bootstrap.Button()(
+                    ^.disabled := state.attachmentsPendingUpload.nonEmpty,
                     ^.onClick ==> onSubmit(redirectOnSuccess = false),
                     i18n("app.submit-and-create"),
                   )
@@ -515,10 +627,11 @@ final class TransactionGroupForm(implicit
         filename: String,
         fileSizeBytes: Int,
         attachment: Attachment = null,
+        highlightChanged: Boolean = false,
     ): VdomTag = {
       <.div(
         ^.key := s"$filename/$fileSizeBytes/${Option(attachment).hashCode()}",
-        ^.className := "attachment",
+        ^.className := (if (highlightChanged) "attachment value-has-changed" else "attachment"),
         (if (attachment == null) {
            EmptyVdom
          } else {
@@ -566,28 +679,43 @@ final class TransactionGroupForm(implicit
             state.copy(attachmentsPendingUpload = state.attachmentsPendingUpload :+ attachmentPendingUpload)
           ).runNow()
 
+          val generation = uploadGeneration
           val fileReader = new FileReader()
           fileReader.onload = e => {
-            val result = fileReader.result.asInstanceOf[ArrayBuffer]
-            attachmentStore.storeFileAndReturnHash(result).onComplete {
-              case Success(hash) =>
-                $.modState(state =>
-                  state.copy(
-                    attachmentsPendingUpload =
-                      state.attachmentsPendingUpload.filter(_ != attachmentPendingUpload),
-                    attachments = state.attachments :+ attachmentPendingUpload.toAttachment(hash),
-                  )
-                ).runNow()
+            if (isMounted && uploadGeneration == generation) {
+              val result = fileReader.result.asInstanceOf[ArrayBuffer]
+              attachmentStore.storeFileAndReturnHash(result).onComplete {
+                case Success(hash) =>
+                  if (isMounted && uploadGeneration == generation) {
+                    $.modState { state =>
+                      val remainingPending =
+                        state.attachmentsPendingUpload.filter(_ != attachmentPendingUpload)
+                      val clearedError =
+                        if (
+                          remainingPending.isEmpty &&
+                          state.globalErrorMessage.contains(i18n("app.error.attachmentsStillUploading"))
+                        ) None
+                        else state.globalErrorMessage
+                      state.copy(
+                        attachmentsPendingUpload = remainingPending,
+                        attachments = state.attachments :+ attachmentPendingUpload.toAttachment(hash),
+                        globalErrorMessage = clearedError,
+                      )
+                    }.runNow()
+                  }
 
-              case Failure(exception) =>
-                exception.printStackTrace()
-                $.modState(state =>
-                  state.copy(
-                    globalErrorMessage = Some(s"Failed to upload attachment: ${file.name}"),
-                    attachmentsPendingUpload =
-                      state.attachmentsPendingUpload.filter(_ != attachmentPendingUpload),
-                  )
-                ).runNow()
+                case Failure(exception) =>
+                  exception.printStackTrace()
+                  if (isMounted && uploadGeneration == generation) {
+                    $.modState(state =>
+                      state.copy(
+                        globalErrorMessage = Some(s"Failed to upload attachment: ${file.name}"),
+                        attachmentsPendingUpload =
+                          state.attachmentsPendingUpload.filter(_ != attachmentPendingUpload),
+                      )
+                    ).runNow()
+                  }
+              }
             }
           }
           fileReader.readAsArrayBuffer(file)
@@ -612,6 +740,11 @@ final class TransactionGroupForm(implicit
       LogExceptionsFuture(onFormChange()) // Make sure the state is updated after this
     }
 
+    private def moveTransactionPanel(fromPosition: Int, toPosition: Int): Callback = LogExceptionsCallback {
+      $.modState(state => logExceptions(state.movePanel(fromPosition, toPosition, panelRef))).runNow()
+      LogExceptionsFuture(onFormChange()) // Make sure the state is updated after this
+    }
+
     private def updateTotalFlow(totalFlow: ReferenceMoney): Unit = {
       $.modState(_.copy(totalFlow = totalFlow)).runNow()
     }
@@ -629,142 +762,133 @@ final class TransactionGroupForm(implicit
     }
 
     def onFormChange(): Unit = {
-      $.modState(state =>
-        logExceptions {
-          val flows = for (panelIndex <- state.panelIndices) yield {
-            val datedMoney = panelRef(panelIndex).apply().flowValueOrDefault
-            datedMoney.exchangedForReferenceCurrency()
-          }
-          val currencies = for (panelIndex <- state.panelIndices) yield {
-            panelRef(panelIndex).apply().moneyReservoir.valueOrDefault.currency
-          }
-
-          var newState = state
-            .copy(
-              foreignCurrency = currencies.find(_.isForeign),
-              totalFlowExceptLast = flows.dropRight(1).sum,
-            )
-            .withRefreshedFlowFractions(panelRef)
-          if (state.totalFlowRestriction == TotalFlowRestriction.AnyTotal) {
-            newState = newState.copy(totalFlow = flows.sum)
-          }
-          newState
-        }
-      ).runNow()
+      $.modState(state => logExceptions(state.withRefreshedDerivedFields(panelRef))).runNow()
     }
 
     private def onSubmit(redirectOnSuccess: Boolean)(e: ReactEventFromInput): Callback =
       LogExceptionsCallback {
-        val props = $.props.runNow()
+        e.preventDefault()
+        submitForm(redirectOnSuccess)
+      }
 
-        def getErrorMessage(datas: Seq[transactionPanel.Data], state: State): Option[String] = {
-          def invalidMoneyReservoirsError: Option[String] = {
-            val containsEmptyReservoirCodes = datas.exists(_.moneyReservoir.isNullReservoir)
-            val allReservoirCodesAreEmpty = datas.forall(_.moneyReservoir.isNullReservoir)
+    private def submitForm(redirectOnSuccess: Boolean): Unit = {
+      val props = $.props.runNow()
 
-            datas.size match {
-              case 0                                => throw new AssertionError("Should not be possible")
-              case 1 if containsEmptyReservoirCodes => Some(i18n("app.error.noReservoir.atLeast2"))
-              case _ =>
-                if (containsEmptyReservoirCodes) {
-                  if (allReservoirCodesAreEmpty) {
-                    if (state.totalFlow.isZero) {
-                      None
-                    } else {
-                      Some(i18n("app.error.noReservoir.zeroSum"))
-                    }
+      def getErrorMessage(datas: Seq[transactionPanel.Data], state: State): Option[String] = {
+        def invalidMoneyReservoirsError: Option[String] = {
+          val containsEmptyReservoirCodes = datas.exists(_.moneyReservoir.isNullReservoir)
+          val allReservoirCodesAreEmpty = datas.forall(_.moneyReservoir.isNullReservoir)
+
+          datas.size match {
+            case 0                                => throw new AssertionError("Should not be possible")
+            case 1 if containsEmptyReservoirCodes => Some(i18n("app.error.noReservoir.atLeast2"))
+            case _ =>
+              if (containsEmptyReservoirCodes) {
+                if (allReservoirCodesAreEmpty) {
+                  if (state.totalFlow.isZero) {
+                    None
                   } else {
-                    Some(i18n("app.error.noReservoir.notAllTheSame"))
+                    Some(i18n("app.error.noReservoir.zeroSum"))
                   }
                 } else {
-                  None
+                  Some(i18n("app.error.noReservoir.notAllTheSame"))
+                }
+              } else {
+                None
+              }
+          }
+        }
+
+        // Don't allow future transactions in a foreign currency because we don't know what the exchange rate
+        // to the default currency will be. Future fluctuations might break the immutability of the conversion.
+        def noFutureForeignTransactionsError: Option[String] = {
+          val futureForeignTransactionsExist = datas.exists { data =>
+            val foreignCurrency = data.moneyReservoir.currency.isForeign
+            val dateInFuture = data.transactionDate > clock.now
+            foreignCurrency && dateInFuture
+          }
+          if (futureForeignTransactionsExist) {
+            Some(i18n("app.error.foreignReservoirInFuture"))
+          } else {
+            None
+          }
+        }
+        def attachmentsUploadingError: Option[String] = {
+          if (state.attachmentsPendingUpload.nonEmpty) {
+            Some(i18n("app.error.attachmentsStillUploading"))
+          } else {
+            None
+          }
+        }
+        attachmentsUploadingError orElse invalidMoneyReservoirsError orElse noFutureForeignTransactionsError
+      }
+
+      def submitValid(datas: Seq[transactionPanel.Data], state: State) = {
+        def transactionsWithoutIdProvider(group: TransactionGroup, issuerId: Option[Long] = None) = {
+          for (data <- datas)
+            yield Transaction(
+              transactionGroupId = group.id,
+              issuerId = issuerId getOrElse user.id,
+              beneficiaryAccountCode = data.beneficiaryAccount.code,
+              moneyReservoirCode = data.moneyReservoir.code,
+              categoryCode = data.category.code,
+              description = data.description,
+              flowInCents = data.flow.cents,
+              detailDescription = data.detailDescription,
+              tags = data.tags,
+              attachments = state.attachments,
+              createdDate = group.createdDate,
+              transactionDate = data.transactionDate,
+              consumedDate = data.consumedDate,
+            )
+        }
+
+        val action = props.operationMeta match {
+          case OperationMeta.AddNew =>
+            AppActions.AddTransactionGroup(transactionsWithoutIdProvider = transactionsWithoutIdProvider(_))
+          case OperationMeta.Edit(group, transactions) =>
+            AppActions.UpdateTransactionGroup(
+              transactionGroupWithId = group,
+              transactionsWithoutId = transactionsWithoutIdProvider(group, Some(transactions.head.issuerId)),
+            )
+        }
+
+        dispatcher.dispatch(action)
+      }
+
+      $.modState(state =>
+        logExceptions {
+          var newState = state.copy(showErrorMessages = true)
+
+          val maybeDatas = for (panelIndex <- state.panelIndices) yield panelRef(panelIndex).apply().data
+          if (maybeDatas forall (_.isDefined)) {
+            val datas = maybeDatas map (_.get)
+
+            getErrorMessage(datas, state) match {
+              case Some(errorMessage) =>
+                newState = newState.copy(globalErrorMessage = Some(errorMessage))
+
+              case None =>
+                submitValid(datas, state)
+                if (redirectOnSuccess) {
+                  props.router.setPage(PopupEditorPage.getParentPage(props.router))
+                } else {
+                  uploadGeneration += 1
+                  newState = newState.copy(
+                    showErrorMessages = false,
+                    globalErrorMessage = None,
+                    attachments = Seq(),
+                    attachmentsPendingUpload = Seq(),
+                  )
+                  initialFormValues = Some(currentFormValues(newState))
                 }
             }
           }
 
-          // Don't allow future transactions in a foreign currency because we don't know what the exchange rate
-          // to the default currency will be. Future fluctuations might break the immutability of the conversion.
-          def noFutureForeignTransactionsError: Option[String] = {
-            val futureForeignTransactionsExist = datas.exists { data =>
-              val foreignCurrency = data.moneyReservoir.currency.isForeign
-              val dateInFuture = data.transactionDate > clock.now
-              foreignCurrency && dateInFuture
-            }
-            if (futureForeignTransactionsExist) {
-              Some(i18n("app.error.foreignReservoirInFuture"))
-            } else {
-              None
-            }
-          }
-          invalidMoneyReservoirsError orElse noFutureForeignTransactionsError
+          newState
         }
-
-        def submitValid(datas: Seq[transactionPanel.Data], state: State) = {
-          def transactionsWithoutIdProvider(group: TransactionGroup, issuerId: Option[Long] = None) = {
-            for (data <- datas)
-              yield Transaction(
-                transactionGroupId = group.id,
-                issuerId = issuerId getOrElse user.id,
-                beneficiaryAccountCode = data.beneficiaryAccount.code,
-                moneyReservoirCode = data.moneyReservoir.code,
-                categoryCode = data.category.code,
-                description = data.description,
-                flowInCents = data.flow.cents,
-                detailDescription = data.detailDescription,
-                tags = data.tags,
-                attachments = state.attachments,
-                createdDate = group.createdDate,
-                transactionDate = data.transactionDate,
-                consumedDate = data.consumedDate,
-              )
-          }
-
-          val action = props.operationMeta match {
-            case OperationMeta.AddNew =>
-              AppActions.AddTransactionGroup(transactionsWithoutIdProvider = transactionsWithoutIdProvider(_))
-            case OperationMeta.Edit(group, transactions) =>
-              AppActions.UpdateTransactionGroup(
-                transactionGroupWithId = group,
-                transactionsWithoutId = transactionsWithoutIdProvider(group, Some(transactions.head.issuerId)),
-              )
-          }
-
-          dispatcher.dispatch(action)
-        }
-
-        e.preventDefault()
-
-        $.modState(state =>
-          logExceptions {
-            var newState = state.copy(showErrorMessages = true)
-
-            val maybeDatas = for (panelIndex <- state.panelIndices) yield panelRef(panelIndex).apply().data
-            if (maybeDatas forall (_.isDefined)) {
-              val datas = maybeDatas map (_.get)
-
-              getErrorMessage(datas, state) match {
-                case Some(errorMessage) =>
-                  newState = newState.copy(globalErrorMessage = Some(errorMessage))
-
-                case None =>
-                  submitValid(datas, state)
-                  if (redirectOnSuccess) {
-                    props.router.setPage(PopupEditorPage.getParentPage(props.router))
-                  } else {
-                    newState = newState.copy(
-                      showErrorMessages = false,
-                      globalErrorMessage = None,
-                      attachments = Seq(),
-                      attachmentsPendingUpload = Seq(),
-                    )
-                  }
-              }
-            }
-
-            newState
-          }
-        ).runNow()
-      }
+      ).runNow()
+    }
 
     private def onDelete: Callback = LogExceptionsCallback {
       val props = $.props.runNow()
@@ -785,6 +909,33 @@ final class TransactionGroupForm(implicit
           props.router.setPage(AppPages.NewTransactionGroupFromCopy(transactionGroupId = group.id))
       }
     }
+
+    private def hasUnsavedChanges: Boolean = {
+      initialFormValues.exists(_ != currentFormValues($.state.runNow()))
+    }
+
+    private def currentFormValues(state: State): FormValues = {
+      val panelValues = for (panelIndex <- state.panelIndices) yield {
+        val panel = panelRef(panelIndex).apply()
+        PanelValues(
+          rawTransactionDate = panel.rawTransactionDate.valueOrDefault,
+          rawConsumedDate = panel.rawConsumedDate.valueOrDefault,
+          moneyReservoir = panel.moneyReservoir.value,
+          beneficiaryAccount = panel.beneficiaryAccount.value,
+          category = panel.category.value,
+          description = panel.description.valueOrDefault,
+          flow = panel.flowValueOrDefault,
+          detailDescription = panel.detailDescription.valueOrDefault,
+          tags = panel.tags.value,
+          data = panel.data,
+        )
+      }
+      FormValues(
+        panels = panelValues,
+        attachments = state.attachments,
+        hasPendingUploads = state.attachmentsPendingUpload.nonEmpty,
+      )
+    }
   }
 
   // **************** Private inner types ****************//
@@ -793,4 +944,22 @@ final class TransactionGroupForm(implicit
     case object AddNew extends OperationMeta
     case class Edit(group: TransactionGroup, transactions: Seq[Transaction]) extends OperationMeta
   }
+
+  private case class FormValues(
+      panels: Seq[PanelValues],
+      attachments: Seq[Attachment],
+      hasPendingUploads: Boolean,
+  )
+  private case class PanelValues(
+      rawTransactionDate: String,
+      rawConsumedDate: String,
+      moneyReservoir: Option[MoneyReservoir],
+      beneficiaryAccount: Option[Account],
+      category: Option[Category],
+      description: String,
+      flow: DatedMoney,
+      detailDescription: String,
+      tags: Option[Seq[String]],
+      data: Option[transactionPanel.Data],
+  )
 }

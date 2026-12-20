@@ -38,6 +38,8 @@ final class Layout(implicit
                 "Shift + Alt + F" -> "Search",
               ),
               "General" -> Seq(
+                "Esc" -> "Close popup editor",
+                "Ctrl + Enter" -> "Submit transaction group",
                 "Shift + Alt + /" -> "Show this help",
               ),
             )
