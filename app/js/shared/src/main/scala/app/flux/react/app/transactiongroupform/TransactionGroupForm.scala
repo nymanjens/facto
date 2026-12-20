@@ -25,6 +25,7 @@ import app.models.accounting.config.Config
 import app.models.accounting.config.MoneyReservoir
 import app.models.accounting.Transaction.Attachment
 import app.models.user.User
+import hydro.common.BrowserUtils
 import hydro.common.I18n
 import hydro.common.JsLoggingUtils.LogExceptionsCallback
 import hydro.common.JsLoggingUtils.LogExceptionsFuture
@@ -406,10 +407,21 @@ final class TransactionGroupForm(implicit
     private val onPasteEventListener: js.Function1[ClipboardEvent, Unit] = e => onPasteEvent(e)
     private val onKeyDownEventListener: js.Function1[dom.KeyboardEvent, Unit] = e =>
       logExceptions {
-        if (!e.defaultPrevented && (e.key == "Escape" || e.keyCode == 27)) {
-          if (hasUnsavedChanges && !dom.window.confirm(i18n("app.confirm-close-unsaved-changes"))) {
+        if (!e.defaultPrevented) {
+          val isEscape = e.key == "Escape" || e.keyCode == 27
+          val isPrimaryCtrl =
+            if (BrowserUtils.isMacOsX) e.metaKey || e.ctrlKey else e.ctrlKey && !e.metaKey
+          val isCtrlEnter =
+            isPrimaryCtrl && !e.altKey && !e.shiftKey && (e.key == "Enter" || e.keyCode == 13)
+          if (isEscape) {
+            if (hasUnsavedChanges && !dom.window.confirm(i18n("app.confirm-close-unsaved-changes"))) {
+              e.preventDefault()
+              e.stopImmediatePropagation()
+            }
+          } else if (isCtrlEnter) {
             e.preventDefault()
             e.stopImmediatePropagation()
+            submitForm(redirectOnSuccess = true)
           }
         }
       }
@@ -755,125 +767,128 @@ final class TransactionGroupForm(implicit
 
     private def onSubmit(redirectOnSuccess: Boolean)(e: ReactEventFromInput): Callback =
       LogExceptionsCallback {
-        val props = $.props.runNow()
+        e.preventDefault()
+        submitForm(redirectOnSuccess)
+      }
 
-        def getErrorMessage(datas: Seq[transactionPanel.Data], state: State): Option[String] = {
-          def invalidMoneyReservoirsError: Option[String] = {
-            val containsEmptyReservoirCodes = datas.exists(_.moneyReservoir.isNullReservoir)
-            val allReservoirCodesAreEmpty = datas.forall(_.moneyReservoir.isNullReservoir)
+    private def submitForm(redirectOnSuccess: Boolean): Unit = {
+      val props = $.props.runNow()
 
-            datas.size match {
-              case 0                                => throw new AssertionError("Should not be possible")
-              case 1 if containsEmptyReservoirCodes => Some(i18n("app.error.noReservoir.atLeast2"))
-              case _ =>
-                if (containsEmptyReservoirCodes) {
-                  if (allReservoirCodesAreEmpty) {
-                    if (state.totalFlow.isZero) {
-                      None
-                    } else {
-                      Some(i18n("app.error.noReservoir.zeroSum"))
-                    }
+      def getErrorMessage(datas: Seq[transactionPanel.Data], state: State): Option[String] = {
+        def invalidMoneyReservoirsError: Option[String] = {
+          val containsEmptyReservoirCodes = datas.exists(_.moneyReservoir.isNullReservoir)
+          val allReservoirCodesAreEmpty = datas.forall(_.moneyReservoir.isNullReservoir)
+
+          datas.size match {
+            case 0                                => throw new AssertionError("Should not be possible")
+            case 1 if containsEmptyReservoirCodes => Some(i18n("app.error.noReservoir.atLeast2"))
+            case _ =>
+              if (containsEmptyReservoirCodes) {
+                if (allReservoirCodesAreEmpty) {
+                  if (state.totalFlow.isZero) {
+                    None
                   } else {
-                    Some(i18n("app.error.noReservoir.notAllTheSame"))
+                    Some(i18n("app.error.noReservoir.zeroSum"))
                   }
                 } else {
-                  None
+                  Some(i18n("app.error.noReservoir.notAllTheSame"))
+                }
+              } else {
+                None
+              }
+          }
+        }
+
+        // Don't allow future transactions in a foreign currency because we don't know what the exchange rate
+        // to the default currency will be. Future fluctuations might break the immutability of the conversion.
+        def noFutureForeignTransactionsError: Option[String] = {
+          val futureForeignTransactionsExist = datas.exists { data =>
+            val foreignCurrency = data.moneyReservoir.currency.isForeign
+            val dateInFuture = data.transactionDate > clock.now
+            foreignCurrency && dateInFuture
+          }
+          if (futureForeignTransactionsExist) {
+            Some(i18n("app.error.foreignReservoirInFuture"))
+          } else {
+            None
+          }
+        }
+        def attachmentsUploadingError: Option[String] = {
+          if (state.attachmentsPendingUpload.nonEmpty) {
+            Some(i18n("app.error.attachmentsStillUploading"))
+          } else {
+            None
+          }
+        }
+        attachmentsUploadingError orElse invalidMoneyReservoirsError orElse noFutureForeignTransactionsError
+      }
+
+      def submitValid(datas: Seq[transactionPanel.Data], state: State) = {
+        def transactionsWithoutIdProvider(group: TransactionGroup, issuerId: Option[Long] = None) = {
+          for (data <- datas)
+            yield Transaction(
+              transactionGroupId = group.id,
+              issuerId = issuerId getOrElse user.id,
+              beneficiaryAccountCode = data.beneficiaryAccount.code,
+              moneyReservoirCode = data.moneyReservoir.code,
+              categoryCode = data.category.code,
+              description = data.description,
+              flowInCents = data.flow.cents,
+              detailDescription = data.detailDescription,
+              tags = data.tags,
+              attachments = state.attachments,
+              createdDate = group.createdDate,
+              transactionDate = data.transactionDate,
+              consumedDate = data.consumedDate,
+            )
+        }
+
+        val action = props.operationMeta match {
+          case OperationMeta.AddNew =>
+            AppActions.AddTransactionGroup(transactionsWithoutIdProvider = transactionsWithoutIdProvider(_))
+          case OperationMeta.Edit(group, transactions) =>
+            AppActions.UpdateTransactionGroup(
+              transactionGroupWithId = group,
+              transactionsWithoutId = transactionsWithoutIdProvider(group, Some(transactions.head.issuerId)),
+            )
+        }
+
+        dispatcher.dispatch(action)
+      }
+
+      $.modState(state =>
+        logExceptions {
+          var newState = state.copy(showErrorMessages = true)
+
+          val maybeDatas = for (panelIndex <- state.panelIndices) yield panelRef(panelIndex).apply().data
+          if (maybeDatas forall (_.isDefined)) {
+            val datas = maybeDatas map (_.get)
+
+            getErrorMessage(datas, state) match {
+              case Some(errorMessage) =>
+                newState = newState.copy(globalErrorMessage = Some(errorMessage))
+
+              case None =>
+                submitValid(datas, state)
+                if (redirectOnSuccess) {
+                  props.router.setPage(PopupEditorPage.getParentPage(props.router))
+                } else {
+                  uploadGeneration += 1
+                  newState = newState.copy(
+                    showErrorMessages = false,
+                    globalErrorMessage = None,
+                    attachments = Seq(),
+                    attachmentsPendingUpload = Seq(),
+                  )
+                  initialFormValues = Some(currentFormValues(newState))
                 }
             }
           }
 
-          // Don't allow future transactions in a foreign currency because we don't know what the exchange rate
-          // to the default currency will be. Future fluctuations might break the immutability of the conversion.
-          def noFutureForeignTransactionsError: Option[String] = {
-            val futureForeignTransactionsExist = datas.exists { data =>
-              val foreignCurrency = data.moneyReservoir.currency.isForeign
-              val dateInFuture = data.transactionDate > clock.now
-              foreignCurrency && dateInFuture
-            }
-            if (futureForeignTransactionsExist) {
-              Some(i18n("app.error.foreignReservoirInFuture"))
-            } else {
-              None
-            }
-          }
-          def attachmentsUploadingError: Option[String] = {
-            if (state.attachmentsPendingUpload.nonEmpty) {
-              Some(i18n("app.error.attachmentsStillUploading"))
-            } else {
-              None
-            }
-          }
-          attachmentsUploadingError orElse invalidMoneyReservoirsError orElse noFutureForeignTransactionsError
+          newState
         }
-
-        def submitValid(datas: Seq[transactionPanel.Data], state: State) = {
-          def transactionsWithoutIdProvider(group: TransactionGroup, issuerId: Option[Long] = None) = {
-            for (data <- datas)
-              yield Transaction(
-                transactionGroupId = group.id,
-                issuerId = issuerId getOrElse user.id,
-                beneficiaryAccountCode = data.beneficiaryAccount.code,
-                moneyReservoirCode = data.moneyReservoir.code,
-                categoryCode = data.category.code,
-                description = data.description,
-                flowInCents = data.flow.cents,
-                detailDescription = data.detailDescription,
-                tags = data.tags,
-                attachments = state.attachments,
-                createdDate = group.createdDate,
-                transactionDate = data.transactionDate,
-                consumedDate = data.consumedDate,
-              )
-          }
-
-          val action = props.operationMeta match {
-            case OperationMeta.AddNew =>
-              AppActions.AddTransactionGroup(transactionsWithoutIdProvider = transactionsWithoutIdProvider(_))
-            case OperationMeta.Edit(group, transactions) =>
-              AppActions.UpdateTransactionGroup(
-                transactionGroupWithId = group,
-                transactionsWithoutId = transactionsWithoutIdProvider(group, Some(transactions.head.issuerId)),
-              )
-          }
-
-          dispatcher.dispatch(action)
-        }
-
-        e.preventDefault()
-
-        $.modState(state =>
-          logExceptions {
-            var newState = state.copy(showErrorMessages = true)
-
-            val maybeDatas = for (panelIndex <- state.panelIndices) yield panelRef(panelIndex).apply().data
-            if (maybeDatas forall (_.isDefined)) {
-              val datas = maybeDatas map (_.get)
-
-              getErrorMessage(datas, state) match {
-                case Some(errorMessage) =>
-                  newState = newState.copy(globalErrorMessage = Some(errorMessage))
-
-                case None =>
-                  submitValid(datas, state)
-                  if (redirectOnSuccess) {
-                    props.router.setPage(PopupEditorPage.getParentPage(props.router))
-                  } else {
-                    uploadGeneration += 1
-                    newState = newState.copy(
-                      showErrorMessages = false,
-                      globalErrorMessage = None,
-                      attachments = Seq(),
-                      attachmentsPendingUpload = Seq(),
-                    )
-                    initialFormValues = Some(currentFormValues(newState))
-                  }
-              }
-            }
-
-            newState
-          }
-        ).runNow()
-      }
+      ).runNow()
+    }
 
     private def onDelete: Callback = LogExceptionsCallback {
       val props = $.props.runNow()

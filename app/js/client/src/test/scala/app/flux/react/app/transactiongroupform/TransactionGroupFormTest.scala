@@ -5,6 +5,7 @@ import java.time.Month.MARCH
 import app.common.money.Currency
 import app.common.testing.TestModule
 import app.common.testing.TestObjects._
+import app.flux.action.AppActions
 import app.flux.router.AppPages
 import app.flux.stores.AttachmentStore
 import app.flux.stores.entries.factories.LiquidationEntriesStoreFactory
@@ -13,6 +14,7 @@ import app.models.accounting.Transaction
 import app.models.accounting.TransactionGroup
 import app.models.money.JsCurrencyValueManager
 import hydro.common.testing.FakeRouterContext
+import hydro.flux.router.StandardPages
 import hydro.common.time.JavaTimeImplicits._
 import hydro.common.time.LocalDateTime
 import hydro.common.time.LocalDateTimes.createDateTime
@@ -509,6 +511,59 @@ object TransactionGroupFormTest extends TestSuite {
         }
       }
     }
+
+    "Keyboard shortcuts" - {
+      "Ctrl+Enter submits transaction group from textarea, tag input, select, and total flow input" - {
+        def assertCtrlEnterSubmitsFrom(targetSelector: MountedForm => dom.raw.Element): Future[Unit] = {
+          val harness = new TestHarness()
+          harness.router.allowNavigationTo(StandardPages.UserProfile)
+          harness.withMounted(harness.form.forCreate(harness.router)) { mounted =>
+            async {
+              await(waitTick())
+
+              mounted.setInputValue(mounted.panel(0), "description", "Lunch")
+              mounted.setInputValue(mounted.panel(0), "flow", "14.50")
+              await(waitTick())
+
+              val target = targetSelector(mounted)
+              // Plain Enter in the target should not trigger the Ctrl+Enter handler
+              dispatchEnter(target, ctrlKey = false)
+              await(waitTick())
+              harness.testModule.fakeDispatcher.dispatchedActions.size ==> 0
+
+              // Ctrl+Enter submits and prevents default / propagation
+              val ctrlEnter = dispatchEnter(target, ctrlKey = true)
+              await(waitTick())
+              ctrlEnter.defaultPrevented ==> true
+              harness.testModule.fakeDispatcher.dispatchedActions.size ==> 1
+              harness.testModule.fakeDispatcher.dispatchedActions.head
+                .isInstanceOf[AppActions.AddTransactionGroup] ==> true
+            }
+          }
+        }
+
+        async {
+          await(assertCtrlEnterSubmitsFrom(_.queryElement(0, "textarea")))
+          await(assertCtrlEnterSubmitsFrom(_.queryElement(0, ".ReactTags__tagInputField")))
+          await(assertCtrlEnterSubmitsFrom(m => m.selectElement(m.panel(0), "category")))
+          await(assertCtrlEnterSubmitsFrom(_.queryContainerElement(".total-flow-form input")))
+        }
+      }
+
+      "Ctrl+Enter validates and does not submit when required fields are missing" - {
+        val harness = new TestHarness()
+        harness.withMounted(harness.form.forCreate(harness.router)) { mounted =>
+          async {
+            await(waitTick())
+
+            val ctrlEnter = dispatchEnter(mounted.queryElement(0, "textarea"), ctrlKey = true)
+            ctrlEnter.defaultPrevented ==> true
+            harness.testModule.fakeDispatcher.dispatchedActions.size ==> 0
+            mounted.hasErrorElements.nonEmpty ==> true
+          }
+        }
+      }
+    }
   }
 
   private def confirmEscapeWith(returnValue: Boolean): ConfirmResult = {
@@ -548,6 +603,17 @@ object TransactionGroupFormTest extends TestSuite {
       .asInstanceOf[dom.Event]
     dom.window.dispatchEvent(event)
     event.defaultPrevented
+  }
+
+  private def dispatchEnter(target: dom.raw.Element, ctrlKey: Boolean): dom.KeyboardEvent = {
+    val event = new dom.KeyboardEvent(
+      "keydown",
+      js.Dynamic
+        .literal(key = "Enter", keyCode = 13, ctrlKey = ctrlKey, bubbles = true, cancelable = true)
+        .asInstanceOf[dom.KeyboardEventInit],
+    )
+    target.dispatchEvent(event)
+    event
   }
 
   private def waitTick(): Future[Unit] = {
@@ -672,6 +738,23 @@ object TransactionGroupFormTest extends TestSuite {
     def suggestionTexts(panelEl: dom.raw.Element): Seq[String] = {
       val items = panelEl.querySelectorAll(".autosuggest .dropdown-menu li a")
       (0 until items.length).map(i => items(i).textContent)
+    }
+
+    def hasErrorElements: Seq[dom.raw.Element] = {
+      val nodes = container.querySelectorAll(".has-error")
+      (0 until nodes.length).map(i => nodes(i).asInstanceOf[dom.raw.Element])
+    }
+
+    def queryElement(panelIndex: Int, selector: String): dom.raw.Element = {
+      val el = panel(panelIndex).querySelector(selector)
+      require(el != null, s"Element '$selector' not found on panel $panelIndex")
+      el
+    }
+
+    def queryContainerElement(selector: String): dom.raw.Element = {
+      val el = container.querySelector(selector)
+      require(el != null, s"Element '$selector' not found")
+      el
     }
 
     def totalFlowForeignAddonText: String = {

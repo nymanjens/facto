@@ -39,6 +39,7 @@ final class Layout(implicit
               ),
               "General" -> Seq(
                 "Esc" -> "Close popup editor",
+                "Ctrl + Enter" -> "Submit transaction group",
                 "Shift + Alt + /" -> "Show this help",
               ),
             )
